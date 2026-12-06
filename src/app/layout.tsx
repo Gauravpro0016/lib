@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
 import { Inter, Space_Grotesk } from "next/font/google";
 import "./globals.css";
-import { JoinModalProvider } from "@/components/JoinContext";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
-import { JoinModal } from "@/components/JoinModal";
 
 const inter = Inter({
   variable: "--font-inter",
@@ -41,12 +39,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <div className="absolute -right-24 top-1/3 h-[400px] w-[400px] rounded-full bg-white/[0.025] blur-[140px]" />
         </div>
 
-        <JoinModalProvider>
-          <Navbar />
-          <div className="flex-1">{children}</div>
-          <Footer />
-          <JoinModal />
-        </JoinModalProvider>
+        <Navbar />
+        <div className="flex-1">{children}</div>
+        <Footer />
       </body>
     </html>
   );

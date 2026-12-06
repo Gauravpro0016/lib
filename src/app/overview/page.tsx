@@ -10,12 +10,10 @@ import {
   Orbit,
   RotateCcw,
   Sun,
-  ArrowRight,
   MousePointerClick,
 } from "lucide-react";
 import { LIBRARY_ZONES, LibraryZone } from "@/data/library";
 import { LibraryOverview3D } from "@/components/three/LibraryOverview3D";
-import { useJoinModal } from "@/components/JoinContext";
 
 function OverviewContent({
   initialZoneId,
@@ -29,7 +27,6 @@ function OverviewContent({
   const [showGrid, setShowGrid] = useState(true);
 
   const inspectorRef = useRef<HTMLDivElement>(null);
-  const { openJoinModal } = useJoinModal();
 
   const activeZone =
     LIBRARY_ZONES.find((z) => z.id === activeZoneId) ?? LIBRARY_ZONES[0];
@@ -246,19 +243,17 @@ function OverviewContent({
           </div>
 
           <div className="mt-6 flex flex-col gap-3 border-t border-white/15 pt-5">
-            <button
-              type="button"
-              onClick={() => openJoinModal()}
-              className="btn-neon-horizon font-display inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.1em]"
-            >
-              <span>Reserve a Desk Here</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
             <Link
               href="/features"
-              className="btn-glass-solarium font-display inline-flex w-full items-center justify-center rounded-xl px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.1em]"
+              className="btn-neon-horizon font-display inline-flex w-full items-center justify-center rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.1em]"
             >
               View All 8 Amenities
+            </Link>
+            <Link
+              href="/contact"
+              className="btn-glass-solarium font-display inline-flex w-full items-center justify-center rounded-xl px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.1em]"
+            >
+              Location & Contact
             </Link>
           </div>
         </aside>

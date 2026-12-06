@@ -6,7 +6,6 @@ import gsap from "gsap";
 import { Box, ArrowRight } from "lucide-react";
 import { FeatureItem, LIBRARY_FEATURES } from "@/data/library";
 import { LibraryIcon } from "@/components/LibraryIcon";
-import { useJoinModal } from "@/components/JoinContext";
 
 type FilterCategory = "All" | FeatureItem["category"];
 
@@ -20,7 +19,6 @@ const CATEGORIES: FilterCategory[] = [
 export default function FeaturesPage() {
   const [category, setCategory] = useState<FilterCategory>("All");
   const containerRef = useRef<HTMLDivElement>(null);
-  const { openJoinModal } = useJoinModal();
 
   const filteredFeatures =
     category === "All"
@@ -146,25 +144,24 @@ export default function FeaturesPage() {
             </h2>
             <p className="mt-1 text-sm text-neutral-400">
               Explore the spatial arrangement in our interactive 3D Overview or
-              reserve your seat directly.
+              check our location details.
             </p>
           </div>
           <div className="flex w-full flex-wrap gap-3 sm:w-auto">
             <Link
               href="/overview"
-              className="btn-glass-solarium font-display inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
+              className="btn-neon-horizon font-display inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
             >
-              <Box className="h-4 w-4 text-white" aria-hidden="true" />
+              <Box className="h-4 w-4" aria-hidden="true" />
               <span>3D Overview</span>
             </Link>
-            <button
-              type="button"
-              onClick={() => openJoinModal()}
-              className="btn-neon-horizon font-display inline-flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
+            <Link
+              href="/contact"
+              className="btn-glass-solarium font-display inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
             >
-              <span>Join Now</span>
+              <span>Visit Us</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </button>
+            </Link>
           </div>
         </div>
       </section>

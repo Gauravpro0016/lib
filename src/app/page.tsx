@@ -7,14 +7,12 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { ArrowRight, Box, Sparkles } from "lucide-react";
 import { DEEP_WORK_PILLARS, HIGHLIGHTS, LIBRARY_ZONES } from "@/data/library";
 import { LibraryIcon } from "@/components/LibraryIcon";
-import { useJoinModal } from "@/components/JoinContext";
 import { HeroSanctuaryCanvas } from "@/components/three/HeroSanctuaryCanvas";
 
 gsap.registerPlugin(ScrollTrigger);
 
 export default function HomePage() {
   const pageRef = useRef<HTMLDivElement>(null);
-  const { openJoinModal } = useJoinModal();
 
   useEffect(() => {
     const prefersReduced = window.matchMedia(
@@ -132,13 +130,12 @@ export default function HomePage() {
                 <span>3D Overview</span>
               </Link>
 
-              <button
-                type="button"
-                onClick={() => openJoinModal()}
-                className="font-display cursor-pointer rounded-xl border border-white/25 bg-black px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-neutral-300 transition-colors hover:border-white hover:text-white sm:text-sm"
+              <Link
+                href="/contact"
+                className="font-display rounded-xl border border-white/25 bg-black px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-neutral-300 transition-colors hover:border-white hover:text-white sm:text-sm"
               >
-                Join Now
-              </button>
+                Visit Us
+              </Link>
             </div>
           </div>
 
@@ -266,8 +263,8 @@ export default function HomePage() {
                 </h2>
                 <p className="mt-2.5 text-sm leading-relaxed text-neutral-300 sm:text-base">
                   Orbit our interactive 3D architectural model to preview the
-                  Silent Study Hall, individual desk workstations, fiber power
-                  grid, and climate-controlled reading bays before you visit.
+                  billing counter, continuous left-wall seating, 6 right-side
+                  study columns, and end bathroom before you visit.
                 </p>
 
                 <div className="mt-5 flex flex-wrap gap-2">
@@ -293,13 +290,12 @@ export default function HomePage() {
                   <Box className="h-4 w-4" aria-hidden="true" />
                   <span>Launch 3D Overview</span>
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => openJoinModal()}
-                  className="btn-glass-solarium font-display cursor-pointer rounded-xl px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.1em]"
+                <Link
+                  href="/contact"
+                  className="btn-glass-solarium font-display inline-flex items-center justify-center rounded-xl px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.1em]"
                 >
-                  Book a Study Pass
-                </button>
+                  Visit & Location
+                </Link>
               </div>
             </div>
           </div>

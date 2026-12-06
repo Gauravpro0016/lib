@@ -1,19 +1,16 @@
 import Link from "next/link";
-import { BookOpen } from "lucide-react";
 import { CONTACT_INFO } from "@/data/library";
+import { VidyaLogo } from "./VidyaLogo";
 
 export function Footer() {
   return (
     <footer className="border-t border-white/15 bg-black pb-24 pt-10 md:pb-10">
       <div className="mx-auto flex w-full max-w-[1280px] flex-col justify-between gap-8 px-4 sm:px-6 md:flex-row md:items-center lg:px-10">
         <div>
-          <div className="flex items-center gap-2.5">
-            <BookOpen className="h-4.5 w-4.5 text-white" aria-hidden="true" />
-            <span className="font-display text-base font-bold tracking-tight text-white">
-              Vidya Library
-            </span>
-          </div>
-          <p className="mt-2 max-w-sm text-xs leading-relaxed text-neutral-400">
+          <Link href="/" className="group inline-flex items-center">
+            <VidyaLogo size="sm" />
+          </Link>
+          <p className="mt-3 max-w-sm text-xs leading-relaxed text-neutral-400">
             Your Space. Your Focus. Your Future. A calm, structured self-study
             sanctuary at {CONTACT_INFO.shortAddress}.
           </p>

@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, Box, Home, LayoutGrid, Mail } from "lucide-react";
-import { useJoinModal } from "./JoinContext";
+import { Box, Home, LayoutGrid, Mail } from "lucide-react";
+import { VidyaLogo } from "./VidyaLogo";
 
 const NAV_ITEMS = [
   { href: "/", label: "Home", mobileLabel: "Home", icon: Home },
@@ -14,7 +14,6 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
-  const { openJoinModal } = useJoinModal();
 
   return (
     <>
@@ -23,14 +22,9 @@ export function Navbar() {
         <div className="mx-auto flex h-16 w-full max-w-[1280px] items-center justify-between px-4 sm:px-6 lg:px-10">
           <Link
             href="/"
-            className="group flex items-center gap-2.5 text-white transition-opacity hover:opacity-90"
+            className="group inline-flex items-center text-white transition-opacity hover:opacity-90"
           >
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/25 bg-neutral-950 text-white transition-transform duration-200 group-hover:scale-105">
-              <BookOpen className="h-4.5 w-4.5" aria-hidden="true" />
-            </span>
-            <span className="font-display text-lg font-bold tracking-tight text-white">
-              Vidya Library
-            </span>
+            <VidyaLogo size="md" showSubtitle />
           </Link>
 
           {/* Desktop Navigation */}
@@ -58,13 +52,13 @@ export function Navbar() {
           </nav>
 
           {/* Trailing Action */}
-          <button
-            type="button"
-            onClick={() => openJoinModal()}
-            className="btn-neon-horizon font-display cursor-pointer rounded-xl px-4 py-2 text-xs font-semibold uppercase tracking-[0.08em] sm:px-5 sm:py-2.5"
+          <Link
+            href="/overview"
+            className="btn-neon-horizon font-display inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold uppercase tracking-[0.08em] sm:px-5 sm:py-2.5"
           >
-            Join Now
-          </button>
+            <Box className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>3D Room</span>
+          </Link>
         </div>
       </header>
 
