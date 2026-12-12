@@ -58,16 +58,16 @@ export default function FeaturesPage() {
       {/* Page Header */}
       <section className="mb-8 flex flex-col justify-between gap-6 md:mb-12 md:flex-row md:items-end">
         <div>
-          <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-white/25 bg-black px-3 py-1">
-            <span className="h-1.5 w-1.5 rounded-full bg-white" />
-            <span className="font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-neutral-200">
+          <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-[#0e7a51]/25 bg-[#e9f0e6] px-3 py-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#0e7a51]" />
+            <span className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.12em] text-[#0e7a51]">
               Amenities & Infrastructure
             </span>
           </div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl md:text-[44px]">
+          <h1 className="font-display text-3xl font-bold tracking-[-0.03em] text-[#15130e] sm:text-4xl md:text-[44px]">
             Library Features
           </h1>
-          <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-neutral-300 sm:text-base">
+          <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#6d6554] sm:text-base">
             Everything you need for focused, comfortable self-study.
           </p>
         </div>
@@ -87,10 +87,10 @@ export default function FeaturesPage() {
                 aria-selected={active}
                 type="button"
                 onClick={() => setCategory(cat)}
-                className={`font-display cursor-pointer rounded-xl px-3.5 py-2 text-xs font-medium uppercase tracking-[0.08em] transition-all duration-150 ${
+                className={`font-display cursor-pointer rounded-full px-4 py-2 text-xs font-semibold transition-all duration-150 ${
                   active
-                    ? "border border-white bg-white text-black"
-                    : "border border-white/20 bg-black text-neutral-400 hover:border-white/50 hover:text-white"
+                    ? "bg-[#15130e] text-[#f6f1e7]"
+                    : "border border-[#d9d4c8] bg-[#fffdf7] text-[#6d6554] hover:border-[#15130e] hover:text-[#15130e]"
                 }`}
               >
                 {cat}
@@ -106,28 +106,28 @@ export default function FeaturesPage() {
           <article
             key={feature.id}
             data-feature-card
-            className="glass-pod group flex flex-col justify-between gap-5 rounded-2xl p-6 transition-all duration-200"
+            className="glass-pod group flex flex-col justify-between gap-5 rounded-[20px] p-6"
           >
             <div>
               <div className="mb-5 flex items-center justify-between gap-2">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/20 bg-black text-neutral-200 transition-colors group-hover:border-white/50 group-hover:text-white">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#e5dec8] bg-[#f6f1e7] text-[#15130e] transition-colors group-hover:border-[#0e7a51]/40 group-hover:text-[#0e7a51]">
                   <LibraryIcon name={feature.icon} className="h-5 w-5" />
                 </div>
-                <span className="font-display rounded-full border border-white/20 bg-black px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-neutral-200">
+                <span className="font-mono-code rounded-full border border-[#e5dec8] bg-[#eae5dd] px-2.5 py-1 text-[10px] font-semibold text-[#15130e]">
                   {feature.metric}
                 </span>
               </div>
 
-              <h2 className="font-display mb-1.5 text-lg font-semibold text-white">
+              <h2 className="font-display mb-1.5 text-lg font-semibold text-[#15130e]">
                 {feature.title}
               </h2>
-              <p className="text-sm leading-relaxed text-neutral-300">
+              <p className="text-sm leading-relaxed text-[#6d6554]">
                 {feature.description}
               </p>
             </div>
 
-            <div className="border-t border-white/10 pt-3">
-              <span className="font-display text-[10px] font-semibold uppercase tracking-[0.14em] text-neutral-400">
+            <div className="border-t border-[#e5dec8] pt-3">
+              <span className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8a8170]">
                 {feature.category}
               </span>
             </div>
@@ -137,29 +137,29 @@ export default function FeaturesPage() {
 
       {/* Bottom Action Banner */}
       <section className="mt-12">
-        <div className="glass-recessed flex flex-col items-start justify-between gap-6 rounded-2xl p-6 sm:flex-row sm:items-center sm:p-8">
+        <div className="glass-recessed flex flex-col items-start justify-between gap-6 rounded-[20px] p-6 sm:flex-row sm:items-center sm:p-8">
           <div>
-            <h2 className="font-display text-xl font-semibold text-white sm:text-2xl">
+            <h2 className="font-display text-xl font-semibold text-[#15130e] sm:text-2xl">
               Want to see how every amenity fits together?
             </h2>
-            <p className="mt-1 text-sm text-neutral-400">
+            <p className="mt-1 text-sm text-[#6d6554]">
               Explore the spatial arrangement in our interactive 3D Overview or
-              check our location details.
+              book a seat directly.
             </p>
           </div>
           <div className="flex w-full flex-wrap gap-3 sm:w-auto">
             <Link
               href="/overview"
-              className="btn-neon-horizon font-display inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
+              className="btn-neon-horizon font-display inline-flex flex-1 items-center justify-center gap-2 px-6 py-3 text-xs font-semibold sm:flex-initial"
             >
               <Box className="h-4 w-4" aria-hidden="true" />
               <span>3D Overview</span>
             </Link>
             <Link
-              href="/contact"
-              className="btn-glass-solarium font-display inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] sm:flex-initial"
+              href="/seats"
+              className="btn-glass-solarium font-display inline-flex flex-1 items-center justify-center gap-2 px-6 py-3 text-xs font-semibold sm:flex-initial"
             >
-              <span>Visit Us</span>
+              <span>Check Seats</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
           </div>

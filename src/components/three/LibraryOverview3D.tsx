@@ -4,22 +4,38 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import gsap from "gsap";
-import { LIBRARY_ZONES, LibraryZone } from "@/data/library";
+import { LibraryZone } from "@/data/library";
+
+interface SeatVisualNodes {
+  seatMesh: THREE.Mesh;
+  backMesh: THREE.Mesh;
+  padMesh: THREE.Mesh;
+  x: number;
+  z: number;
+}
 
 interface LibraryOverview3DProps {
   activeZone: LibraryZone;
-  onSelectZone: (zoneId: LibraryZone["id"]) => void;
   autoOrbit: boolean;
   nightFocus: boolean;
   showGrid: boolean;
+  bookedSeatIds?: Set<string>;
+  maintenanceSeatIds?: Set<string>;
+  selectedSeatId?: string | null;
+  onSelectSeat?: (seatId: string) => void;
+  onHoverSeat?: (seatId: string | null) => void;
 }
 
 export function LibraryOverview3D({
   activeZone,
-  onSelectZone,
   autoOrbit,
   nightFocus,
   showGrid,
+  bookedSeatIds,
+  maintenanceSeatIds,
+  selectedSeatId = null,
+  onSelectSeat,
+  onHoverSeat,
 }: LibraryOverview3DProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
@@ -28,16 +44,47 @@ export function LibraryOverview3D({
   const ambientLightRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
   const lampMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+
+  const seatNodesRef = useRef<Map<string, SeatVisualNodes>>(new Map());
+  const seatMaterialsRef = useRef<{
+    freeSeat: THREE.MeshPhongMaterial;
+    freeBack: THREE.MeshPhongMaterial;
+    freePad: THREE.MeshBasicMaterial;
+    bookedSeat: THREE.MeshPhongMaterial;
+    bookedBack: THREE.MeshPhongMaterial;
+    bookedPad: THREE.MeshBasicMaterial;
+    maintenanceSeat: THREE.MeshPhongMaterial;
+    maintenanceBack: THREE.MeshPhongMaterial;
+    maintenancePad: THREE.MeshBasicMaterial;
+    selectedSeat: THREE.MeshPhongMaterial;
+    selectedBack: THREE.MeshPhongMaterial;
+    selectedPad: THREE.MeshBasicMaterial;
+    hoveredSeat: THREE.MeshPhongMaterial;
+    hoveredBack: THREE.MeshPhongMaterial;
+  } | null>(null);
+  const selectionRingRef = useRef<THREE.Mesh | null>(null);
+
   const autoOrbitRef = useRef(autoOrbit);
-  const onSelectZoneRef = useRef(onSelectZone);
+  const hoveredSeatIdRef = useRef<string | null>(null);
+  const bookedSeatIdsRef = useRef<Set<string>>(bookedSeatIds ?? new Set());
+  const maintenanceSeatIdsRef = useRef<Set<string>>(
+    maintenanceSeatIds ?? new Set()
+  );
+  const selectedSeatIdRef = useRef<string | null>(selectedSeatId);
+  const onSelectSeatRef = useRef(onSelectSeat);
+  const onHoverSeatRef = useRef(onHoverSeat);
 
   useEffect(() => {
     autoOrbitRef.current = autoOrbit;
   }, [autoOrbit]);
 
   useEffect(() => {
-    onSelectZoneRef.current = onSelectZone;
-  }, [onSelectZone]);
+    onSelectSeatRef.current = onSelectSeat;
+  }, [onSelectSeat]);
+
+  useEffect(() => {
+    onHoverSeatRef.current = onHoverSeat;
+  }, [onHoverSeat]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -54,7 +101,7 @@ export function LibraryOverview3D({
     const height = container.clientHeight || 520;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0x000000, 0.014);
+    scene.fog = new THREE.FogExp2(0x15130e, 0.014);
 
     const camera = new THREE.PerspectiveCamera(
       width < 640 ? 54 : 45,
@@ -82,7 +129,7 @@ export function LibraryOverview3D({
     controls.autoRotateSpeed = 0.55;
     controlsRef.current = controls;
 
-    // Monochrome Studio Lighting
+    // Studio Lighting
     const ambient = new THREE.AmbientLight(0xffffff, 1.15);
     scene.add(ambient);
     ambientLightRef.current = ambient;
@@ -100,7 +147,6 @@ export function LibraryOverview3D({
     rimLight2.position.set(8, 5, 8);
     scene.add(rimLight2);
 
-    // Disposable tracking
     const disposables: { dispose: () => void }[] = [];
     const trackGeo = <T extends THREE.BufferGeometry>(g: T) => {
       disposables.push(g);
@@ -111,36 +157,54 @@ export function LibraryOverview3D({
       return m;
     };
 
-    // Shared Monochrome Materials
+    // Light white porcelain floor tiles
     const floorMat = trackMat(
       new THREE.MeshPhongMaterial({
-        color: 0x0d0d0d,
-        emissive: 0x040404,
-        specular: 0x525252,
-        shininess: 30,
+        color: 0xf3f4f6,
+        emissive: 0x3a3a3c,
+        specular: 0xffffff,
+        shininess: 45,
       })
     );
     const wallMat = trackMat(
       new THREE.MeshPhongMaterial({
-        color: 0x1a1a1a,
-        emissive: 0x060606,
-        specular: 0x737373,
+        color: 0xffffff,
+        emissive: 0x383838,
+        specular: 0xffffff,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.92,
       })
     );
     const wallEdgeMat = trackMat(
       new THREE.LineBasicMaterial({
-        color: 0xffffff,
+        color: 0x262626,
         transparent: true,
-        opacity: 0.35,
+        opacity: 0.65,
       })
     );
+    const floorEdgeMat = trackMat(
+      new THREE.LineBasicMaterial({
+        color: 0x525252,
+        transparent: true,
+        opacity: 0.65,
+      })
+    );
+    // Creamy white surface where students study
     const tableMat = trackMat(
       new THREE.MeshPhongMaterial({
-        color: 0x262626,
-        specular: 0xd4d4d4,
-        shininess: 45,
+        color: 0xf5efe6,
+        emissive: 0x262118,
+        specular: 0xffffff,
+        shininess: 40,
+      })
+    );
+    // Light purple top cap on tables
+    const purpleTopMat = trackMat(
+      new THREE.MeshPhongMaterial({
+        color: 0xd8b4fe,
+        emissive: 0x3b245e,
+        specular: 0xffffff,
+        shininess: 55,
       })
     );
     const dividerMat = trackMat(
@@ -176,62 +240,213 @@ export function LibraryOverview3D({
 
     const doorFrameMat = trackMat(
       new THREE.MeshPhongMaterial({
-        color: 0xd4d4d4,
-        emissive: 0x262626,
+        color: 0x262626,
+        emissive: 0x0a0a0a,
       })
     );
     const doorLeafMat = trackMat(
       new THREE.MeshPhongMaterial({
-        color: 0xffffff,
-        emissive: 0x1c1c1c,
+        color: 0xd4d4d4,
+        emissive: 0x222222,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.92,
       })
     );
     const fixtureMat = trackMat(
       new THREE.MeshPhongMaterial({
         color: 0xf5f5f5,
         specular: 0xffffff,
-        shininess: 80,
+        shininess: 85,
       })
     );
 
-    // =========================================================================
-    // 1. ROOM SHELL: 13.6m (X: -6.8..+6.8) x 24.4m (Z: -12.2..+12.2)
-    //    Entrance at +Z looking forward toward -Z.
-    // =========================================================================
-    const roomW = 13.6;
-    const roomL = 24.4;
-    const floorGeo = trackGeo(new THREE.BoxGeometry(roomW, 0.28, roomL));
-    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.position.y = -0.14;
-    scene.add(floorMesh);
+    // Seat Status Materials (Free, Booked, Selected, Hovered)
+    const seatMats = {
+      freeSeat: chairMat,
+      freeBack: chairBackMat,
+      freePad: trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xd4d4d4,
+          transparent: true,
+          opacity: 0.45,
+        })
+      ),
+      bookedSeat: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xc4b5fd,
+          emissive: 0x3b245e,
+          specular: 0xffffff,
+          shininess: 65,
+        })
+      ),
+      bookedBack: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xd8b4fe,
+          emissive: 0x4c1d95,
+          specular: 0xffffff,
+          shininess: 65,
+        })
+      ),
+      bookedPad: trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xc4b5fd,
+        })
+      ),
+      maintenanceSeat: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xfbbf24,
+          emissive: 0x78350f,
+          specular: 0xffffff,
+          shininess: 40,
+        })
+      ),
+      maintenanceBack: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xf59e0b,
+          emissive: 0x78350f,
+          specular: 0xffffff,
+          shininess: 40,
+        })
+      ),
+      maintenancePad: trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xfbbf24,
+        })
+      ),
+      selectedSeat: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xffffff,
+          emissive: 0x525252,
+          specular: 0xffffff,
+          shininess: 90,
+        })
+      ),
+      selectedBack: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0xf5f5f5,
+          emissive: 0x404040,
+          specular: 0xffffff,
+          shininess: 90,
+        })
+      ),
+      selectedPad: trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x171717,
+        })
+      ),
+      hoveredSeat: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0x525252,
+          emissive: 0x1f1f1f,
+          specular: 0xffffff,
+        })
+      ),
+      hoveredBack: trackMat(
+        new THREE.MeshPhongMaterial({
+          color: 0x737373,
+          emissive: 0x262626,
+          specular: 0xffffff,
+        })
+      ),
+    };
+    seatMaterialsRef.current = seatMats;
 
-    const floorEdgeGeo = trackGeo(new THREE.EdgesGeometry(floorGeo));
-    floorMesh.add(new THREE.LineSegments(floorEdgeGeo, wallEdgeMat));
+    // Selection Ring underneath selected chair
+    const selRingGeo = trackGeo(new THREE.RingGeometry(0.38, 0.5, 28));
+    const selRingMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x171717,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    const selectionRing = new THREE.Mesh(selRingGeo, selRingMat);
+    selectionRing.rotation.x = -Math.PI / 2;
+    selectionRing.position.set(0, 0.03, 0);
+    selectionRing.visible = false;
+    scene.add(selectionRing);
+    selectionRingRef.current = selectionRing;
 
-    // Architectural Grid
-    const grid = new THREE.GridHelper(28, 28, 0x404040, 0x171717);
-    grid.position.y = 0.01;
+    // =========================================================================
+    // 1. ROOM SHELL:
+    //    Main Hall: X: -6.8..+6.8 (13.6), Z: -9.1..+12.2 (21.3)
+    //    Left-Side Single Bathroom Extension: X: -6.8..-2.1 (4.7), Z: -12.3..-9.1 (3.2)
+    // =========================================================================
+    const mainFloorGeo = trackGeo(new THREE.BoxGeometry(13.6, 0.28, 21.3));
+    const mainFloor = new THREE.Mesh(mainFloorGeo, floorMat);
+    mainFloor.position.set(0, -0.14, 1.55);
+    mainFloor.add(
+      new THREE.LineSegments(
+        trackGeo(new THREE.EdgesGeometry(mainFloorGeo)),
+        floorEdgeMat
+      )
+    );
+    scene.add(mainFloor);
+
+    const bathSlabGeo = trackGeo(new THREE.BoxGeometry(4.7, 0.28, 3.2));
+    const bathSlab = new THREE.Mesh(bathSlabGeo, floorMat);
+    bathSlab.position.set(-4.45, -0.14, -10.7);
+    bathSlab.add(
+      new THREE.LineSegments(
+        trackGeo(new THREE.EdgesGeometry(bathSlabGeo)),
+        floorEdgeMat
+      )
+    );
+    scene.add(bathSlab);
+
+    // Architectural Outer Grid
+    const grid = new THREE.GridHelper(28, 28, 0x383838, 0x181818);
+    grid.position.y = -0.02;
     grid.visible = showGrid;
     scene.add(grid);
     gridRef.current = grid;
 
-    // Aisle Guide Strip (x = -2.6, running from Door 1 at +12 to End Bathroom at -8.8)
-    const aisleGeo = trackGeo(new THREE.PlaneGeometry(1.9, 20.6));
+    // Interior Light-White Floor Tile Grout Lines (1m x 1m square tiles)
+    const tileVertices: number[] = [];
+    for (let x = -6; x <= 6; x += 1) {
+      const zMin = x <= -2 ? -12.1 : -9.0;
+      tileVertices.push(x, 0.008, zMin, x, 0.008, 12.1);
+    }
+    for (let z = -12; z <= 12; z += 1) {
+      const xMax = z < -9 ? -2.2 : 6.64;
+      tileVertices.push(-6.64, 0.008, z, xMax, 0.008, z);
+    }
+    const tileGroutGeo = trackGeo(new THREE.BufferGeometry());
+    tileGroutGeo.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(tileVertices, 3)
+    );
+    const tileGroutMat = trackMat(
+      new THREE.LineBasicMaterial({
+        color: 0xc5c9d2,
+        transparent: true,
+        opacity: 0.78,
+      })
+    );
+    scene.add(new THREE.LineSegments(tileGroutGeo, tileGroutMat));
+
+    // Central Aisle Guide Strip
+    const aisleGeo = trackGeo(new THREE.PlaneGeometry(1.9, 21.0));
     const aisleMat = trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+        color: 0xd8dce3,
         transparent: true,
-        opacity: 0.045,
+        opacity: 0.32,
       })
     );
     const aisle = new THREE.Mesh(aisleGeo, aisleMat);
     aisle.rotation.x = -Math.PI / 2;
-    aisle.position.set(-2.4, 0.015, 1.7);
+    aisle.position.set(-2.4, 0.015, 1.55);
     scene.add(aisle);
 
-    // Perimeter Walls (cutaway height 2.3 for clear 3D interior visibility)
+    // Back Gate Corridor Guide Strip between Row 5 (-2.5) and Row 6 (-7.2)
+    const backCorridorGeo = trackGeo(new THREE.PlaneGeometry(8.4, 1.4));
+    const backCorridor = new THREE.Mesh(backCorridorGeo, aisleMat);
+    backCorridor.rotation.x = -Math.PI / 2;
+    backCorridor.position.set(2.5, 0.016, -4.95);
+    scene.add(backCorridor);
+
     const addWallSegment = (
       w: number,
       h: number,
@@ -251,28 +466,22 @@ export function LibraryOverview3D({
       scene.add(mesh);
     };
 
-    // Left Wall (continuous from front +12.1 to back -12.1)
-    addWallSegment(0.16, 2.3, roomL, -6.72, 1.15, 0);
-    // Back Wall (behind End Bathroom)
-    addWallSegment(roomW, 2.3, 0.16, 0, 1.15, -12.12);
+    // Left Wall
+    addWallSegment(0.16, 2.3, 24.34, -6.72, 1.15, -0.05);
 
-    // Right Wall with Door 2 opening near z = -6.8 (gap from z=-7.6 to z=-6.0)
-    // Segment A: front +12.1 to -6.0 (length 18.1, center +3.05)
-    addWallSegment(0.16, 2.3, 18.1, 6.72, 1.15, 3.05);
-    // Segment B: -7.6 to -12.1 (length 4.5, center -9.85)
-    addWallSegment(0.16, 2.3, 4.5, 6.72, 1.15, -9.85);
-    // Lintel over Door 2
-    addWallSegment(0.16, 0.35, 1.6, 6.72, 2.12, -6.8);
+    // Right Wall with Back Gate opening at z = -4.95 (gap -5.7 to -4.2)
+    addWallSegment(0.16, 2.3, 16.32, 6.72, 1.15, 3.96);
+    addWallSegment(0.16, 2.3, 3.42, 6.72, 1.15, -7.41);
+    addWallSegment(0.16, 0.35, 1.5, 6.72, 2.12, -4.95);
 
-    // Front Entry Wall with Door 1 opening at aisle (x from -3.3 to -1.5, gap = 1.8)
-    // Left front segment: -6.72 to -3.3 (len 3.42, center -5.01)
+    // Front Entry Wall with Main Door
     addWallSegment(3.42, 2.3, 0.16, -5.01, 1.15, 12.12);
-    // Right front segment: -1.5 to +6.72 (len 8.22, center +2.61)
     addWallSegment(8.22, 2.3, 0.16, 2.61, 1.15, 12.12);
-    // Lintel over Door 1
     addWallSegment(1.8, 0.35, 0.16, -2.4, 2.12, 12.12);
 
-    // Helper: Architectural Door Assembly (Frame + Ajar Leaf + Handle)
+    // Rear Hall Wall on Right Side
+    addWallSegment(8.9, 2.3, 0.16, 2.27, 1.15, -9.04);
+
     const createDoor = (
       x: number,
       z: number,
@@ -284,7 +493,6 @@ export function LibraryOverview3D({
       doorGroup.position.set(x, 0, z);
       doorGroup.rotation.y = rotY;
 
-      // Jambs
       const jambGeo = trackGeo(new THREE.BoxGeometry(0.1, 2.0, 0.2));
       const leftJamb = new THREE.Mesh(jambGeo, doorFrameMat);
       leftJamb.position.set(-widthDoor / 2, 1.0, 0);
@@ -294,13 +502,11 @@ export function LibraryOverview3D({
       rightJamb.position.set(widthDoor / 2, 1.0, 0);
       doorGroup.add(rightJamb);
 
-      // Door threshold strip
       const threshGeo = trackGeo(new THREE.BoxGeometry(widthDoor, 0.04, 0.22));
       const thresh = new THREE.Mesh(threshGeo, doorFrameMat);
       thresh.position.set(0, 0.02, 0);
       doorGroup.add(thresh);
 
-      // Pivoting Door Leaf
       const pivot = new THREE.Group();
       pivot.position.set(-widthDoor / 2 + 0.05, 0, 0);
       pivot.rotation.y = openAngle;
@@ -319,36 +525,31 @@ export function LibraryOverview3D({
       scene.add(doorGroup);
     };
 
-    // DOOR 1: Main Entrance Door at Front Wall (x = -2.4, z = +12.12)
+    // DOOR 1: Main Entrance Door
     createDoor(-2.4, 12.12, 0, 1.75, -Math.PI / 3.4);
 
-    // DOOR 2: Second Room Door on Right Wall near Rear (x = +6.72, z = -6.8)
-    createDoor(6.72, -6.8, Math.PI / 2, 1.55, Math.PI / 3.6);
+    // DOOR 2: Back Gate between Row 5 (2nd-to-last) and Row 6 (last)
+    createDoor(6.72, -4.95, Math.PI / 2, 1.45, Math.PI / 3.5);
 
     // =========================================================================
     // 2. ON ENTERING (FRONT LEFT): BILLING COUNTER
-    //    Located at front-left touching left wall (x = -6.64 to -4.3, z = +7.4 to +11.4)
     // =========================================================================
     const billingGroup = new THREE.Group();
-    // Main counter front/aisle L-desk
     const mainCounterGeo = trackGeo(new THREE.BoxGeometry(0.75, 1.05, 3.8));
     const mainCounter = new THREE.Mesh(mainCounterGeo, counterMat);
     mainCounter.position.set(-4.65, 0.525, 9.4);
     billingGroup.add(mainCounter);
 
-    // Return wing connecting billing counter flush to the left wall
     const returnCounterGeo = trackGeo(new THREE.BoxGeometry(2.15, 1.05, 0.72));
     const returnCounter = new THREE.Mesh(returnCounterGeo, counterMat);
     returnCounter.position.set(-5.55, 0.525, 11.15);
     billingGroup.add(returnCounter);
 
-    // Billing counter back bridge touching the left wall study desk at z = +7.5
     const bridgeCounterGeo = trackGeo(new THREE.BoxGeometry(2.15, 0.76, 0.75));
     const bridgeCounter = new THREE.Mesh(bridgeCounterGeo, tableMat);
     bridgeCounter.position.set(-5.55, 0.38, 7.65);
     billingGroup.add(bridgeCounter);
 
-    // POS Monitor & Keyboard on Billing Counter
     const monitorGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.36, 0.56));
     const monitor = new THREE.Mesh(monitorGeo, chairMat);
     monitor.position.set(-4.65, 1.25, 9.4);
@@ -359,7 +560,6 @@ export function LibraryOverview3D({
     screenGlow.position.set(-4.69, 1.25, 9.4);
     billingGroup.add(screenGlow);
 
-    // Billing Staff Chair behind counter
     const staffSeat = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(0.48, 0.08, 0.48)),
       chairMat
@@ -376,69 +576,113 @@ export function LibraryOverview3D({
 
     scene.add(billingGroup);
 
+    // Seat Raycasting Registry (45 Seats Total)
+    const seatHitMeshes: THREE.Mesh[] = [];
+    const seatNodes = new Map<string, SeatVisualNodes>();
+    seatNodesRef.current = seatNodes;
+
+    const registerSeat = (
+      seatId: string,
+      seatMesh: THREE.Mesh,
+      backMesh: THREE.Mesh,
+      padMesh: THREE.Mesh,
+      worldX: number,
+      worldZ: number
+    ) => {
+      seatMesh.userData = { seatId };
+      backMesh.userData = { seatId };
+      padMesh.userData = { seatId };
+      seatHitMeshes.push(seatMesh, backMesh, padMesh);
+      seatNodes.set(seatId, {
+        seatMesh,
+        backMesh,
+        padMesh,
+        x: worldX,
+        z: worldZ,
+      });
+    };
+
     // =========================================================================
-    // 3. MOVING FORWARD (LEFT SIDE): CONTINUOUS WALL-ATTACHED STUDY DESK
-    //    Touched with billing table (z = +7.3) along left wall all the way to
-    //    the end bathroom partition (z = -8.7). Length = 16.0 units!
+    // 3. LEFT SIDE: CONTINUOUS WALL DESK + 11 INTERACTIVE SEATS (35–45)
+    //    45 Seats Total = 34 Right (1–34) + 11 Left (35–45)
     // =========================================================================
-    const leftDeskLen = 16.0;
-    const leftDeskCenterZ = -0.7; // +7.3 down to -8.7
+    const leftDeskLen = 16.25;
+    const leftDeskCenterZ = -0.825;
     const leftDeskGeo = trackGeo(new THREE.BoxGeometry(0.92, 0.08, leftDeskLen));
     const leftDesk = new THREE.Mesh(leftDeskGeo, tableMat);
     leftDesk.position.set(-6.18, 0.74, leftDeskCenterZ);
     scene.add(leftDesk);
 
-    // Left desk front fascia/support legs
     const leftLegGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.72, 0.08));
-    for (let z = 7.1; z >= -8.5; z -= 2.6) {
+    for (let z = 7.1; z >= -8.7; z -= 2.6) {
       const leg = new THREE.Mesh(leftLegGeo, dividerMat);
       leg.position.set(-5.76, 0.36, z);
       scene.add(leg);
     }
 
-    // 10 Individual seats & dividers along the continuous left wall desk
-    const wallDividerGeo = trackGeo(new THREE.BoxGeometry(0.88, 0.36, 0.04));
-    const wallChairSeatGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.07, 0.42));
-    const wallChairBackGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.42, 0.4));
-    const wallLampGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.04, 0.1));
+    const leftWallCapGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.06, leftDeskLen));
+    const leftWallCap = new THREE.Mesh(leftWallCapGeo, purpleTopMat);
+    leftWallCap.position.set(-6.52, 1.15, leftDeskCenterZ);
+    scene.add(leftWallCap);
 
-    const leftSeatCount = 10;
+    const wallDividerGeo = trackGeo(new THREE.BoxGeometry(0.88, 0.36, 0.04));
+    const wallDividerCapGeo = trackGeo(new THREE.BoxGeometry(0.88, 0.05, 0.06));
+    const wallChairSeatGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.42));
+    const wallChairBackGeo = trackGeo(new THREE.BoxGeometry(0.07, 0.44, 0.4));
+    const wallLampGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.04, 0.1));
+    const wallPadGeo = trackGeo(new THREE.BoxGeometry(0.36, 0.02, 0.52));
+
+    const leftSeatCount = 11;
     for (let i = 0; i < leftSeatCount; i++) {
-      const zPos = 6.5 - i * 1.6;
-      // Chair facing left wall (-X)
-      const seat = new THREE.Mesh(wallChairSeatGeo, chairMat);
-      seat.position.set(-5.32, 0.44, zPos);
+      const zPos = 6.5 - i * 1.46; // 6.5 down to -8.1 (Seats 35..45)
+      const seatId = String(35 + i);
+
+      const seat = new THREE.Mesh(wallChairSeatGeo, seatMats.freeSeat);
+      seat.position.set(-5.3, 0.44, zPos);
       scene.add(seat);
 
-      const back = new THREE.Mesh(wallChairBackGeo, chairBackMat);
-      back.position.set(-5.11, 0.66, zPos);
+      const back = new THREE.Mesh(wallChairBackGeo, seatMats.freeBack);
+      back.position.set(-5.08, 0.66, zPos);
       scene.add(back);
 
-      // Desk lamp
+      const pad = new THREE.Mesh(wallPadGeo, seatMats.freePad);
+      pad.position.set(-6.12, 0.79, zPos);
+      scene.add(pad);
+
       const lamp = new THREE.Mesh(wallLampGeo, lampMat);
       lamp.position.set(-6.44, 0.96, zPos);
       scene.add(lamp);
 
-      // Partition between seats
+      registerSeat(seatId, seat, back, pad, -5.25, zPos);
+
       if (i < leftSeatCount - 1) {
+        const midZ = zPos - 0.73;
         const div = new THREE.Mesh(wallDividerGeo, dividerMat);
-        div.position.set(-6.18, 0.94, zPos - 0.8);
+        div.position.set(-6.18, 0.94, midZ);
         scene.add(div);
+
+        const divCap = new THREE.Mesh(wallDividerCapGeo, purpleTopMat);
+        divCap.position.set(-6.18, 1.145, midZ);
+        scene.add(divCap);
       }
     }
 
     // =========================================================================
-    // 4. HELPER FOR DOUBLE-SIDED SEATED TABLES (3+3 Entry Table & 6× 4+4 Columns)
+    // 4. RIGHT SIDE: 6 ROWS STICKING TO RIGHT WALL (SEATS 1–34)
+    //    Row 1 (front of main door): 2+2 = 4 seats (1–4)
+    //    Rows 2–6 (5 rows): 3+3 = 6 seats each (5–34)
     // =========================================================================
-    const seatGeo = trackGeo(new THREE.BoxGeometry(0.44, 0.07, 0.42));
-    const seatBackGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.42, 0.06));
+    const seatGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.08, 0.44));
+    const seatBackGeo = trackGeo(new THREE.BoxGeometry(0.44, 0.44, 0.07));
     const deskLampGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.04, 0.08));
+    const deskPadGeo = trackGeo(new THREE.BoxGeometry(0.58, 0.02, 0.34));
     const legPostGeo = trackGeo(new THREE.BoxGeometry(0.08, 0.72, 0.08));
 
     const createDoubleSidedTable = (
       centerX: number,
       centerZ: number,
-      seatsPerSide: number
+      seatsPerSide: number,
+      startSeatNumber: number
     ) => {
       const group = new THREE.Group();
       group.position.set(centerX, 0, centerZ);
@@ -447,19 +691,21 @@ export function LibraryOverview3D({
       const tableLength = seatsPerSide * seatSpacing + 0.35;
       const tableDepth = 1.32;
 
-      // Tabletop
       const topGeo = trackGeo(new THREE.BoxGeometry(tableLength, 0.08, tableDepth));
       const top = new THREE.Mesh(topGeo, tableMat);
       top.position.y = 0.74;
       group.add(top);
 
-      // Central privacy divider spine
       const spineGeo = trackGeo(new THREE.BoxGeometry(tableLength - 0.1, 0.38, 0.05));
       const spine = new THREE.Mesh(spineGeo, dividerMat);
       spine.position.y = 0.95;
       group.add(spine);
 
-      // Table legs at 4 corners
+      const purpleTopGeo = trackGeo(new THREE.BoxGeometry(tableLength + 0.02, 0.06, 0.3));
+      const purpleTop = new THREE.Mesh(purpleTopGeo, purpleTopMat);
+      purpleTop.position.y = 1.16;
+      group.add(purpleTop);
+
       const lx = tableLength / 2 - 0.12;
       const lz = tableDepth / 2 - 0.12;
       [
@@ -473,32 +719,58 @@ export function LibraryOverview3D({
         group.add(post);
       });
 
-      // Side partitions & Seats on BOTH sides (+Z and -Z)
       const sidePartGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.34, tableDepth - 0.08));
+      const sidePartCapGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.05, tableDepth - 0.04));
 
       for (let s = 0; s < seatsPerSide; s++) {
-        const offsetX =
-          (s - (seatsPerSide - 1) / 2) * seatSpacing;
+        const offsetX = (s - (seatsPerSide - 1) / 2) * seatSpacing;
 
-        // North/Back side (-Z) chair facing +Z
-        const seatN = new THREE.Mesh(seatGeo, chairMat);
-        seatN.position.set(offsetX, 0.44, -0.96);
-        group.add(seatN);
-
-        const backN = new THREE.Mesh(seatBackGeo, chairBackMat);
-        backN.position.set(offsetX, 0.66, -1.15);
-        group.add(backN);
-
-        // South/Front side (+Z) chair facing -Z
-        const seatS = new THREE.Mesh(seatGeo, chairMat);
+        // Front side (+Z, facing main door) -> startSeatNumber + s
+        const frontSeatId = String(startSeatNumber + s);
+        const seatS = new THREE.Mesh(seatGeo, seatMats.freeSeat);
         seatS.position.set(offsetX, 0.44, 0.96);
         group.add(seatS);
 
-        const backS = new THREE.Mesh(seatBackGeo, chairBackMat);
+        const backS = new THREE.Mesh(seatBackGeo, seatMats.freeBack);
         backS.position.set(offsetX, 0.66, 1.15);
         group.add(backS);
 
-        // Task lights on both sides
+        const padS = new THREE.Mesh(deskPadGeo, seatMats.freePad);
+        padS.position.set(offsetX, 0.79, 0.38);
+        group.add(padS);
+
+        registerSeat(
+          frontSeatId,
+          seatS,
+          backS,
+          padS,
+          centerX + offsetX,
+          centerZ + 1.0
+        );
+
+        // Back side (-Z) -> startSeatNumber + seatsPerSide + s
+        const backSeatId = String(startSeatNumber + seatsPerSide + s);
+        const seatN = new THREE.Mesh(seatGeo, seatMats.freeSeat);
+        seatN.position.set(offsetX, 0.44, -0.96);
+        group.add(seatN);
+
+        const backN = new THREE.Mesh(seatBackGeo, seatMats.freeBack);
+        backN.position.set(offsetX, 0.66, -1.15);
+        group.add(backN);
+
+        const padN = new THREE.Mesh(deskPadGeo, seatMats.freePad);
+        padN.position.set(offsetX, 0.79, -0.38);
+        group.add(padN);
+
+        registerSeat(
+          backSeatId,
+          seatN,
+          backN,
+          padN,
+          centerX + offsetX,
+          centerZ - 1.0
+        );
+
         const lampN = new THREE.Mesh(deskLampGeo, lampMat);
         lampN.position.set(offsetX, 0.98, -0.18);
         group.add(lampN);
@@ -507,155 +779,245 @@ export function LibraryOverview3D({
         lampS.position.set(offsetX, 0.98, 0.18);
         group.add(lampS);
 
-        // Seat divider between stations
         if (s < seatsPerSide - 1) {
           const part = new THREE.Mesh(sidePartGeo, dividerMat);
           part.position.set(offsetX + seatSpacing / 2, 0.93, 0);
           group.add(part);
+
+          const partCap = new THREE.Mesh(sidePartCapGeo, purpleTopMat);
+          partCap.position.set(offsetX + seatSpacing / 2, 1.125, 0);
+          group.add(partCap);
         }
       }
 
       scene.add(group);
     };
 
-    // ON ENTERING (FRONT RIGHT): 3-Seated Table, Both Sides 3 Seats (3 + 3 = 6)
-    createDoubleSidedTable(2.3, 9.8, 3);
+    // Row 1 (right front of main door): Seats 1–4 (2+2)
+    createDoubleSidedTable(5.215, 9.8, 2, 1);
 
-    // MOVING FORWARD (RIGHT SIDE): 6 Columns of Both-Side Tables (4 Seats Each Side)
-    // Z positions cleanly spaced from +6.4 down to -6.6 (6 columns, gap = 2.6)
-    const columnZPositions = [6.4, 3.8, 1.2, -1.4, -4.0, -6.6];
-    columnZPositions.forEach((zPos) => {
-      createDoubleSidedTable(2.3, zPos, 4);
+    // Rows 2–6 (5 rows): Seats 5–34 (3+3 = 6 seats each); Back Gate (-4.95) sits between Row 5 (-2.5) and Row 6 (-7.2)
+    const otherFiveRowsZ = [6.6, 3.6, 0.6, -2.5, -7.2];
+    otherFiveRowsZ.forEach((zPos, idx) => {
+      createDoubleSidedTable(4.59, zPos, 3, 5 + idx * 6);
     });
 
     // =========================================================================
-    // 5. END BATHROOM (FAR -Z END: z = -8.8 to -12.1)
+    // 5. SINGLE BATHROOM AT LEFT SIDE
     // =========================================================================
-    // Partition wall separating study hall from End Bathroom, with doorway at x = -2.4
-    // Left partition segment: -6.72 to -3.2 (len 3.52, center -4.96)
-    addWallSegment(3.52, 2.3, 0.14, -4.96, 1.15, -8.8);
-    // Right partition segment: -1.6 to +6.72 (len 8.32, center +2.56)
-    addWallSegment(8.32, 2.3, 0.14, 2.56, 1.15, -8.8);
-    // Lintel over Bathroom Doorway
-    addWallSegment(1.6, 0.35, 0.14, -2.4, 2.12, -8.8);
+    addWallSegment(2.62, 2.3, 0.16, -5.41, 1.15, -9.04);
+    addWallSegment(0.52, 2.3, 0.16, -2.44, 1.15, -9.04);
+    addWallSegment(1.4, 0.35, 0.16, -3.4, 2.12, -9.04);
 
-    // Bathroom floor subtle tile pad
-    const bathFloorGeo = trackGeo(new THREE.PlaneGeometry(13.2, 3.1));
+    addWallSegment(0.16, 2.3, 3.18, -2.18, 1.15, -10.63);
+    addWallSegment(4.7, 2.3, 0.16, -4.45, 1.15, -12.22);
+
+    createDoor(-3.4, -9.04, 0, 1.35, -Math.PI / 3.2);
+
+    const bathFloorGeo = trackGeo(new THREE.PlaneGeometry(4.3, 3.0));
     const bathFloorMat = trackMat(
       new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+        color: 0xd4d8e0,
         transparent: true,
-        opacity: 0.055,
+        opacity: 0.36,
       })
     );
     const bathFloor = new THREE.Mesh(bathFloorGeo, bathFloorMat);
     bathFloor.rotation.x = -Math.PI / 2;
-    bathFloor.position.set(0, 0.02, -10.45);
+    bathFloor.position.set(-4.45, 0.02, -10.65);
     scene.add(bathFloor);
 
-    // Bathroom Vanity Counter & Twin Washbasins (left side inside bathroom)
-    const vanityGeo = trackGeo(new THREE.BoxGeometry(2.8, 0.85, 0.72));
-    const vanity = new THREE.Mesh(vanityGeo, counterMat);
-    vanity.position.set(-4.8, 0.425, -11.55);
-    scene.add(vanity);
+    // Hand Wash Basin on Left Wall
+    const basinCounterGeo = trackGeo(new THREE.BoxGeometry(0.52, 0.14, 0.72));
+    const basinCounter = new THREE.Mesh(basinCounterGeo, counterMat);
+    basinCounter.position.set(-6.38, 0.82, -9.85);
+    scene.add(basinCounter);
 
-    [-5.4, -4.2].forEach((bx) => {
-      const basinGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.2, 0.14, 16));
-      const basin = new THREE.Mesh(basinGeo, chairMat);
-      basin.position.set(bx, 0.88, -11.55);
-      scene.add(basin);
-    });
+    const basinBowlGeo = trackGeo(new THREE.CylinderGeometry(0.2, 0.15, 0.14, 18));
+    const basinBowl = new THREE.Mesh(basinBowlGeo, chairMat);
+    basinBowl.position.set(-6.34, 0.9, -9.85);
+    scene.add(basinBowl);
 
-    // 2 Enclosed Bathroom Stalls / Cubicles (right side inside bathroom)
-    [1.6, 4.4].forEach((sx) => {
-      // Stall divider walls
-      addWallSegment(0.08, 1.9, 2.2, sx - 1.1, 0.95, -10.9);
-      addWallSegment(0.08, 1.9, 2.2, sx + 1.1, 0.95, -10.9);
-      addWallSegment(2.2, 1.9, 0.08, sx, 0.95, -9.82);
+    const faucetStemGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.16, 0.06));
+    const faucetStem = new THREE.Mesh(faucetStemGeo, fixtureMat);
+    faucetStem.position.set(-6.58, 0.96, -9.85);
+    scene.add(faucetStem);
 
-      // Fixture inside stall
-      const bowlGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.45, 16));
-      const bowl = new THREE.Mesh(bowlGeo, fixtureMat);
-      bowl.position.set(sx, 0.225, -11.4);
-      scene.add(bowl);
+    const faucetSpoutGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.04, 0.04));
+    const faucetSpout = new THREE.Mesh(faucetSpoutGeo, fixtureMat);
+    faucetSpout.position.set(-6.5, 1.03, -9.85);
+    scene.add(faucetSpout);
 
-      const tankGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.45, 0.22));
-      const tank = new THREE.Mesh(tankGeo, fixtureMat);
-      tank.position.set(sx, 0.56, -11.82);
-      scene.add(tank);
-    });
+    const mirrorGeo = trackGeo(new THREE.BoxGeometry(0.04, 0.65, 0.62));
+    const mirror = new THREE.Mesh(mirrorGeo, lampMat);
+    mirror.position.set(-6.62, 1.42, -9.85);
+    scene.add(mirror);
+
+    // Chair Toilet Seat
+    const toiletGroup = new THREE.Group();
+    toiletGroup.position.set(-5.7, 0, -11.65);
+
+    const pedestalGeo = trackGeo(new THREE.CylinderGeometry(0.18, 0.15, 0.38, 16));
+    const pedestal = new THREE.Mesh(pedestalGeo, fixtureMat);
+    pedestal.position.set(0, 0.19, 0.12);
+    toiletGroup.add(pedestal);
+
+    const bowlRimGeo = trackGeo(new THREE.CylinderGeometry(0.24, 0.19, 0.12, 18));
+    const bowlRim = new THREE.Mesh(bowlRimGeo, fixtureMat);
+    bowlRim.position.set(0, 0.42, 0.12);
+    toiletGroup.add(bowlRim);
+
+    const seatRingGeo = trackGeo(new THREE.TorusGeometry(0.18, 0.04, 10, 24));
+    const seatRing = new THREE.Mesh(seatRingGeo, chairMat);
+    seatRing.rotation.x = Math.PI / 2;
+    seatRing.position.set(0, 0.49, 0.12);
+    toiletGroup.add(seatRing);
+
+    const tankGeo = trackGeo(new THREE.BoxGeometry(0.48, 0.48, 0.22));
+    const tank = new THREE.Mesh(tankGeo, fixtureMat);
+    tank.position.set(0, 0.62, -0.2);
+    toiletGroup.add(tank);
+
+    scene.add(toiletGroup);
 
     // =========================================================================
-    // 6. INTERACTIVE CLICKABLE 3D ZONE BEACONS (MONOCHROME WHITE)
+    // 5B. TWO SPLIT AC UNITS ON WHITE SIDE WALLS
     // =========================================================================
-    const markerGeo = trackGeo(new THREE.OctahedronGeometry(0.28, 0));
-    const markerRingGeo = trackGeo(new THREE.TorusGeometry(0.44, 0.025, 10, 36));
-    const clickableMeshes: THREE.Mesh[] = [];
-    const markers: { mesh: THREE.Mesh; ring: THREE.Mesh; baseY: number }[] = [];
+    const acBodyGeo = trackGeo(new THREE.BoxGeometry(0.3, 0.34, 1.7));
+    const acVentGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.08, 1.48));
+    const acBodyEdgeGeo = trackGeo(new THREE.EdgesGeometry(acBodyGeo));
 
-    LIBRARY_ZONES.forEach((zone) => {
-      if (!zone.markerPos) return;
-      const mMat = trackMat(
-        new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.95,
-        })
+    const createACUnit = (
+      x: number,
+      y: number,
+      z: number,
+      facingRight: boolean
+    ) => {
+      const acGroup = new THREE.Group();
+      acGroup.position.set(x, y, z);
+
+      const body = new THREE.Mesh(acBodyGeo, counterMat);
+      body.add(new THREE.LineSegments(acBodyEdgeGeo, wallEdgeMat));
+      acGroup.add(body);
+
+      const vent = new THREE.Mesh(acVentGeo, chairMat);
+      vent.position.set(facingRight ? 0.14 : -0.14, -0.1, 0);
+      acGroup.add(vent);
+
+      const strip = new THREE.Mesh(
+        trackGeo(new THREE.BoxGeometry(0.03, 0.03, 0.24)),
+        lampMat
       );
-      const rMat = trackMat(
-        new THREE.MeshBasicMaterial({
-          color: 0xd4d4d4,
-          transparent: true,
-          opacity: 0.55,
-        })
-      );
-      const marker = new THREE.Mesh(markerGeo, mMat);
-      marker.position.set(...zone.markerPos);
-      marker.userData = { zoneId: zone.id };
-      scene.add(marker);
-      clickableMeshes.push(marker);
+      strip.position.set(facingRight ? 0.155 : -0.155, 0.06, 0.56);
+      acGroup.add(strip);
 
-      const ring = new THREE.Mesh(markerRingGeo, rMat);
-      ring.position.set(...zone.markerPos);
-      ring.rotation.x = Math.PI / 2;
-      scene.add(ring);
+      scene.add(acGroup);
+    };
 
-      markers.push({ mesh: marker, ring, baseY: zone.markerPos[1] });
-    });
+    createACUnit(-6.49, 1.92, -0.5, true);
+    createACUnit(6.49, 1.92, 5.6, false);
 
-    // Raycasting for clicking 3D beacons
+    // Helper to apply seat materials based on current state
+    const applySeatVisuals = () => {
+      const booked = bookedSeatIdsRef.current;
+      const maint = maintenanceSeatIdsRef.current;
+      const selected = selectedSeatIdRef.current;
+      const hovered = hoveredSeatIdRef.current;
+
+      seatNodes.forEach((nodes, id) => {
+        const isSelected = id === selected;
+        const isMaint = maint.has(id);
+        const isBooked = booked.has(id);
+        const isHovered = id === hovered;
+
+        if (isSelected) {
+          nodes.seatMesh.material = seatMats.selectedSeat;
+          nodes.backMesh.material = seatMats.selectedBack;
+          nodes.padMesh.material = seatMats.selectedPad;
+        } else if (isMaint) {
+          nodes.seatMesh.material = seatMats.maintenanceSeat;
+          nodes.backMesh.material = seatMats.maintenanceBack;
+          nodes.padMesh.material = seatMats.maintenancePad;
+        } else if (isBooked) {
+          nodes.seatMesh.material = seatMats.bookedSeat;
+          nodes.backMesh.material = seatMats.bookedBack;
+          nodes.padMesh.material = seatMats.bookedPad;
+        } else if (isHovered) {
+          nodes.seatMesh.material = seatMats.hoveredSeat;
+          nodes.backMesh.material = seatMats.hoveredBack;
+          nodes.padMesh.material = seatMats.freePad;
+        } else {
+          nodes.seatMesh.material = seatMats.freeSeat;
+          nodes.backMesh.material = seatMats.freeBack;
+          nodes.padMesh.material = seatMats.freePad;
+        }
+      });
+
+      if (selected && seatNodes.has(selected)) {
+        const n = seatNodes.get(selected)!;
+        selectionRing.visible = true;
+        selectionRing.position.set(n.x, 0.03, n.z);
+      } else {
+        selectionRing.visible = false;
+      }
+    };
+
+    // Raycasting for 3D Seat Hover & Click-to-Select/Book
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
+
+    const getHitSeatId = (clientX: number, clientY: number): string | null => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(seatHitMeshes, false);
+      if (hits.length === 0) return null;
+      return (hits[0].object.userData?.seatId as string) ?? null;
+    };
 
     const handlePointerDown = (e: PointerEvent) => {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     };
 
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!onSelectSeatRef.current) return;
+      const hitId = getHitSeatId(e.clientX, e.clientY);
+      if (hitId !== hoveredSeatIdRef.current) {
+        hoveredSeatIdRef.current = hitId;
+        renderer.domElement.style.cursor = hitId ? "pointer" : "grab";
+        onHoverSeatRef.current?.(hitId);
+        applySeatVisuals();
+      }
+    };
+
+    const handlePointerLeave = () => {
+      if (hoveredSeatIdRef.current !== null) {
+        hoveredSeatIdRef.current = null;
+        renderer.domElement.style.cursor = "grab";
+        onHoverSeatRef.current?.(null);
+        applySeatVisuals();
+      }
+    };
+
     const handlePointerUp = (e: PointerEvent) => {
+      if (!onSelectSeatRef.current) return;
       const dist = Math.hypot(
         e.clientX - pointerDownPos.x,
         e.clientY - pointerDownPos.y
       );
       if (dist > 6) return;
 
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-      raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(clickableMeshes, false);
-      if (hits.length > 0) {
-        const zoneId = hits[0].object.userData?.zoneId as
-          | LibraryZone["id"]
-          | undefined;
-        if (zoneId) {
-          onSelectZoneRef.current(zoneId);
-        }
+      const hitId = getHitSeatId(e.clientX, e.clientY);
+      if (hitId) {
+        onSelectSeatRef.current(hitId);
       }
     };
 
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
+    renderer.domElement.addEventListener("pointermove", handlePointerMove);
+    renderer.domElement.addEventListener("pointerleave", handlePointerLeave);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
 
     // Responsive ResizeObserver
@@ -671,20 +1033,11 @@ export function LibraryOverview3D({
     });
     resizeObserver.observe(container);
 
-    const clock = new THREE.Clock();
-    let animId = 0;
+    applySeatVisuals();
 
+    let animId = 0;
     const animate = () => {
       animId = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
-
-      markers.forEach((m, idx) => {
-        m.mesh.rotation.y = t * 1.1 + idx;
-        m.mesh.position.y = m.baseY + Math.sin(t * 2 + idx) * 0.14;
-        m.ring.position.y = m.mesh.position.y - 0.22;
-        m.ring.scale.setScalar(1 + Math.sin(t * 2.5 + idx) * 0.12);
-      });
-
       controls.autoRotate = autoOrbitRef.current;
       controls.update();
       renderer.render(scene, camera);
@@ -695,6 +1048,8 @@ export function LibraryOverview3D({
       cancelAnimationFrame(animId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
+      renderer.domElement.removeEventListener("pointermove", handlePointerMove);
+      renderer.domElement.removeEventListener("pointerleave", handlePointerLeave);
       renderer.domElement.removeEventListener("pointerup", handlePointerUp);
       controls.dispose();
       disposables.forEach((d) => d.dispose());
@@ -704,9 +1059,68 @@ export function LibraryOverview3D({
       renderer.dispose();
       cameraRef.current = null;
       controlsRef.current = null;
+      seatNodesRef.current = new Map();
+      seatMaterialsRef.current = null;
+      selectionRingRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Sync seat visual states (Booked / Maintenance / Selected / Free) when props update
+  useEffect(() => {
+    bookedSeatIdsRef.current = bookedSeatIds ?? new Set();
+    maintenanceSeatIdsRef.current = maintenanceSeatIds ?? new Set();
+    selectedSeatIdRef.current = selectedSeatId;
+
+    const mats = seatMaterialsRef.current;
+    const nodesMap = seatNodesRef.current;
+    const ring = selectionRingRef.current;
+    if (!mats) return;
+
+    nodesMap.forEach((nodes, id) => {
+      const isSelected = id === selectedSeatId;
+      const isMaint = maintenanceSeatIdsRef.current.has(id);
+      const isBooked = bookedSeatIdsRef.current.has(id);
+      const isHovered = id === hoveredSeatIdRef.current;
+
+      if (isSelected) {
+        nodes.seatMesh.material = mats.selectedSeat;
+        nodes.backMesh.material = mats.selectedBack;
+        nodes.padMesh.material = mats.selectedPad;
+      } else if (isMaint) {
+        nodes.seatMesh.material = mats.maintenanceSeat;
+        nodes.backMesh.material = mats.maintenanceBack;
+        nodes.padMesh.material = mats.maintenancePad;
+      } else if (isBooked) {
+        nodes.seatMesh.material = mats.bookedSeat;
+        nodes.backMesh.material = mats.bookedBack;
+        nodes.padMesh.material = mats.bookedPad;
+      } else if (isHovered) {
+        nodes.seatMesh.material = mats.hoveredSeat;
+        nodes.backMesh.material = mats.hoveredBack;
+        nodes.padMesh.material = mats.freePad;
+      } else {
+        nodes.seatMesh.material = mats.freeSeat;
+        nodes.backMesh.material = mats.freeBack;
+        nodes.padMesh.material = mats.freePad;
+      }
+    });
+
+    if (ring) {
+      if (selectedSeatId && nodesMap.has(selectedSeatId)) {
+        const target = nodesMap.get(selectedSeatId)!;
+        ring.visible = true;
+        gsap.to(ring.position, {
+          x: target.x,
+          z: target.z,
+          duration: 0.35,
+          ease: "power2.out",
+        });
+      } else {
+        ring.visible = false;
+      }
+    }
+  }, [bookedSeatIds, maintenanceSeatIds, selectedSeatId]);
 
   // GSAP Camera Flight when activeZone changes
   useEffect(() => {
@@ -742,7 +1156,7 @@ export function LibraryOverview3D({
     }
   }, [showGrid]);
 
-  // Toggle Night Focus Mode (Monochrome brightness contrast)
+  // Toggle Night Focus Mode
   useEffect(() => {
     if (ambientLightRef.current && keyLightRef.current && lampMatRef.current) {
       gsap.to(ambientLightRef.current, {
@@ -761,7 +1175,7 @@ export function LibraryOverview3D({
     <div
       ref={containerRef}
       className="h-full w-full cursor-grab active:cursor-grabbing touch-none"
-      aria-label="Interactive 3D floor plan of Vidya Library"
+      aria-label="Interactive 3D floor plan of Vidya Library with 45 bookable seats"
     />
   );
 }
