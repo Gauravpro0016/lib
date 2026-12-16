@@ -285,59 +285,21 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (req.method === "POST" && pathname === "/reset") {
+    if (req.method === "POST" && (pathname === "/reset" || pathname === "/logout")) {
       if (!isAuthorized(req)) {
         sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
 
-      ignoreEnvSessionSeed = true;
-      bootGeneration += 1;
-
-      latestQr = null;
-      clientStarted = false;
-      startupError = null;
-      statusMessage = "Resetting session for new device QR...";
-      try {
-        if (waClient && typeof waClient.stop === "function") {
-          await waClient.stop("manual-reset").catch(() => {});
-        } else if (coreClient && typeof coreClient.stop === "function") {
-          await coreClient.stop("manual-reset").catch(() => {});
-        }
-      } catch {
-        // Ignore stop error on reset
-      }
-      waClient = null;
-      coreClient = null;
-      await new Promise((r) => setTimeout(r, 350));
-      try {
-        fs.rmSync(path.join(sessionDir, `${sessionId}.data.json`), {
-          force: true,
-        });
-      } catch (rmErr) {
-        appendLog(
-          "warn",
-          `Could not remove cached session file cleanly: ${
-            rmErr instanceof Error ? rmErr.message : String(rmErr)
-          }`
-        );
-      }
-      try {
-        fs.rmSync(path.join(sessionDir, `profile-${sessionId}`), {
-          recursive: true,
-          force: true,
-        });
-      } catch (rmErr) {
-        appendLog(
-          "warn",
-          `Old browser profile busy, rotating directory: ${
-            rmErr instanceof Error ? rmErr.message : String(rmErr)
-          }`
-        );
-      }
-      appendLog("reset", "Cleared cached OpenWA profile/session; starting fresh QR...");
-      void startOpenWaClient();
-      sendJson(res, 200, { ok: true, message: "Session reset and restarting" });
+      const mode = pathname === "/logout" ? "logout" : "reset";
+      await logoutAndResetSession(mode);
+      sendJson(res, 200, {
+        ok: true,
+        message:
+          mode === "logout"
+            ? "Old WhatsApp session logged out; starting fresh QR..."
+            : "Session reset and restarting",
+      });
       return;
     }
 
@@ -371,6 +333,97 @@ server.listen(port, host, () => {
   );
   void startOpenWaClient();
 });
+
+function clearSessionFiles() {
+  try {
+    const entries = fs.readdirSync(sessionDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (
+        entry.name.startsWith(`profile-${sessionId}`) ||
+        entry.name.startsWith(`${sessionId}.data.json`)
+      ) {
+        try {
+          fs.rmSync(path.join(sessionDir, entry.name), {
+            recursive: true,
+            force: true,
+          });
+        } catch (rmErr) {
+          appendLog(
+            "warn",
+            `Skipped locked cache entry ${entry.name}: ${
+              rmErr instanceof Error ? rmErr.message : String(rmErr)
+            }`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    appendLog(
+      "warn",
+      `Failed scanning session directory during cleanup: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+}
+
+async function logoutAndResetSession(mode = "logout") {
+  ignoreEnvSessionSeed = true;
+  bootGeneration += 1;
+
+  const wasConnected = Boolean(clientStarted && coreClient);
+  latestQr = null;
+  clientStarted = false;
+  startupError = null;
+  statusMessage =
+    mode === "logout"
+      ? "Logging out old WhatsApp session..."
+      : "Resetting session for new device QR...";
+
+  if (wasConnected && coreClient && typeof coreClient.evaluateScript === "function") {
+    try {
+      await Promise.race([
+        coreClient.evaluateScript(`(() => {
+          try {
+            const sock = typeof require === 'function' ? require('WAWebSocketModel')?.Socket : null;
+            if (sock && typeof sock.logout === 'function') { sock.logout(); return true; }
+          } catch {}
+          try {
+            const appState = typeof require === 'function' ? require('WAWebAppState')?.Socket : null;
+            if (appState && typeof appState.logout === 'function') { appState.logout(); return true; }
+          } catch {}
+          return false;
+        })()`),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]);
+      await new Promise((r) => setTimeout(r, 600));
+    } catch {
+      // Best-effort remote WhatsApp Web unpair before tearing down browser
+    }
+  }
+
+  try {
+    if (waClient && typeof waClient.stop === "function") {
+      await waClient.stop(mode === "logout" ? "manual-logout" : "manual-reset").catch(() => {});
+    } else if (coreClient && typeof coreClient.stop === "function") {
+      await coreClient.stop(mode === "logout" ? "manual-logout" : "manual-reset").catch(() => {});
+    }
+  } catch {
+    // Ignore stop errors
+  }
+
+  waClient = null;
+  coreClient = null;
+  await new Promise((r) => setTimeout(r, 350));
+  clearSessionFiles();
+  appendLog(
+    mode,
+    mode === "logout"
+      ? "Logged out old WhatsApp session and cleared credentials; starting fresh QR..."
+      : "Cleared cached OpenWA profile/session; starting fresh QR..."
+  );
+  void startOpenWaClient();
+}
 
 async function startOpenWaClient() {
   const currentGen = bootGeneration;
@@ -456,6 +509,12 @@ async function startOpenWaClient() {
       latestQr = null;
       statusMessage = "QR expired, refreshing...";
       appendLog("status", "QR code expired");
+    });
+
+    coreClient.events.on("session.logout", () => {
+      if (currentGen !== bootGeneration) return;
+      appendLog("status", "WhatsApp device logged out remotely; rotating QR...");
+      void logoutAndResetSession("reset");
     });
 
     const nextWa = new Client({

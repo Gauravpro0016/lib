@@ -13,10 +13,10 @@ function getLocalOpenWaTarget(): {
 } {
   const envUrl = process.env.OPENWA_API_URL?.trim();
   const isVercel = Boolean(process.env.VERCEL);
-  const apiUrl = (envUrl || (isVercel ? "" : "http://127.0.0.1:8002")).replace(
-    /\/+$/,
-    ""
-  );
+  const rawUrl = envUrl || (isVercel ? "" : "http://127.0.0.1:8002");
+  const normalizedUrl =
+    rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
+  const apiUrl = normalizedUrl.replace(/\/+$/, "");
 
   if (!apiUrl) {
     return { configured: false, isLocal: false, healthUrl: "" };

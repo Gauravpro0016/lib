@@ -483,27 +483,29 @@ export function AdminPortalClient({
     }
   };
 
-  const handleResetOpenWa = async () => {
+  const handleResetOpenWa = async (mode: "reset" | "logout" = "reset") => {
     setOpenwaResetting(true);
     try {
       const res = await fetch("/api/admin/openwa", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reset" }),
+        body: JSON.stringify({ action: mode }),
         cache: "no-store",
       });
       const data = await res.json();
       setOpenwaStatus(data);
       if (!res.ok || data.error) {
-        showToast("error", data.error || "Failed to reset OpenWA session.");
+        showToast("error", data.error || `Failed to ${mode} OpenWA session.`);
       } else {
         showToast(
           "success",
-          "Old device cleared. Scan the new QR code once it appears."
+          mode === "logout"
+            ? "Old WhatsApp session logged out. Scan the new QR code once ready."
+            : "Session reset. Scan the new QR code once it appears."
         );
       }
     } catch {
-      showToast("error", "Failed to reset OpenWA session.");
+      showToast("error", `Failed to ${mode} OpenWA session.`);
     } finally {
       setOpenwaResetting(false);
     }
@@ -1991,14 +1993,16 @@ export function AdminPortalClient({
                   <button
                     type="button"
                     disabled={openwaResetting || openwaLoading}
-                    onClick={() => handleResetOpenWa()}
+                    onClick={() => handleResetOpenWa("logout")}
                     className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#9b1c1c] disabled:opacity-50"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" />
+                    <LogOut className="h-3.5 w-3.5" />
                     <span>
                       {openwaResetting
-                        ? "Resetting…"
-                        : "Link New Device"}
+                        ? "Logging Out…"
+                        : openwaStatus?.connected
+                          ? "Logout Old Session"
+                          : "Reset / New QR"}
                     </span>
                   </button>
 

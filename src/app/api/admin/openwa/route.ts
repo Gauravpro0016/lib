@@ -28,13 +28,24 @@ export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     action?: string;
   };
-  const isReset = body?.action === "reset";
-  const status = isReset
-    ? await resetOpenWaSession()
-    : await initOpenWaSession();
+  const action =
+    body?.action === "logout"
+      ? "logout"
+      : body?.action === "reset"
+        ? "reset"
+        : "init";
+  const status =
+    action === "logout" || action === "reset"
+      ? await resetOpenWaSession(action)
+      : await initOpenWaSession();
 
   await logAdminAudit({
-    action: isReset ? "openwa.session_reset" : "openwa.session_init",
+    action:
+      action === "logout"
+        ? "openwa.session_logout"
+        : action === "reset"
+          ? "openwa.session_reset"
+          : "openwa.session_init",
     actor: auth.session.sub,
     ip: auth.ip,
     target: status.sessionId,

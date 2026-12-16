@@ -53,10 +53,10 @@ export interface OpenWaStatusSnapshot {
 export function getOpenWaConfig(): OpenWaConfig {
   const envUrl = process.env.OPENWA_API_URL?.trim();
   const isVercel = Boolean(process.env.VERCEL);
-  const apiUrl = (envUrl || (isVercel ? "" : "http://127.0.0.1:8002")).replace(
-    /\/+$/,
-    ""
-  );
+  const rawUrl = envUrl || (isVercel ? "" : "http://127.0.0.1:8002");
+  const normalizedUrl =
+    rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
+  const apiUrl = normalizedUrl.replace(/\/+$/, "");
   const apiKey = process.env.OPENWA_API_KEY?.trim() || "";
   const sessionId = process.env.OPENWA_SESSION_ID?.trim() || "vidya-library";
 
@@ -298,7 +298,9 @@ export async function initOpenWaSession(): Promise<OpenWaStatusSnapshot> {
   return status;
 }
 
-export async function resetOpenWaSession(): Promise<OpenWaStatusSnapshot> {
+export async function resetOpenWaSession(
+  mode: "reset" | "logout" = "reset"
+): Promise<OpenWaStatusSnapshot> {
   const cfg = getOpenWaConfig();
   if (!cfg.configured) {
     return getOpenWaStatus();
@@ -308,9 +310,10 @@ export async function resetOpenWaSession(): Promise<OpenWaStatusSnapshot> {
   const headers = buildOpenWaHeaders(cfg.apiKey);
   const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
   const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
+  const endpoint = mode === "logout" ? "logout" : "reset";
 
   try {
-    const res = await fetch(`${baseRoot}/reset`, {
+    let res = await fetch(`${baseRoot}/${endpoint}`, {
       method: "POST",
       headers,
       body: "{}",
@@ -318,12 +321,33 @@ export async function resetOpenWaSession(): Promise<OpenWaStatusSnapshot> {
       signal: AbortSignal.timeout(isRemote ? 15000 : 10000),
     });
 
+    if (res.status === 404 && endpoint === "logout") {
+      res = await fetch(`${baseRoot}/reset`, {
+        method: "POST",
+        headers,
+        body: "{}",
+        cache: "no-store",
+        signal: AbortSignal.timeout(isRemote ? 15000 : 10000),
+      });
+    }
+
+    if (res.status === 401) {
+      const status = await getOpenWaStatus();
+      return {
+        ...status,
+        error:
+          "OpenWA rejected authorization (HTTP 401). Make sure OPENWA_API_KEY in Vercel/.env.local matches Render.",
+      };
+    }
+
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       const status = await getOpenWaStatus();
       return {
         ...status,
-        error: text || `Failed to reset OpenWA session (HTTP ${res.status}).`,
+        error:
+          text ||
+          `Failed to ${endpoint} OpenWA session (HTTP ${res.status}).`,
       };
     }
 
@@ -335,8 +359,8 @@ export async function resetOpenWaSession(): Promise<OpenWaStatusSnapshot> {
       ...status,
       error:
         err instanceof Error
-          ? `Failed to reset OpenWA session: ${err.message}`
-          : "Failed to reset OpenWA session.",
+          ? `Failed to ${endpoint} OpenWA session: ${err.message}`
+          : `Failed to ${endpoint} OpenWA session.`,
     };
   }
 }
@@ -407,6 +431,15 @@ async function sendViaOpenWa(
         channel: "openwa",
         providerResponse:
           v5Txt.slice(0, 220) || `OpenWA HTTP ${v5Res.status}`,
+      };
+    }
+
+    if (easyRes.status === 401) {
+      return {
+        status: "failed",
+        channel: "openwa",
+        providerResponse:
+          "OpenWA unauthorized (HTTP 401): Check OPENWA_API_KEY matches Render.",
       };
     }
 
