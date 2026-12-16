@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -16,7 +15,6 @@ import {
   LogOut,
   MessageSquare,
   Plus,
-  QrCode,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -153,19 +151,24 @@ export function AdminPortalClient({
   const [notifyingBookingId, setNotifyingBookingId] = useState<string | null>(
     null
   );
-  const [openwaStatus, setOpenwaStatus] = useState<{
+  const [waStatus, setWaStatus] = useState<{
     configured: boolean;
-    apiUrl: string;
-    sessionId: string;
-    reachable: boolean;
     connected: boolean;
-    state: string;
-    qrCode?: string | null;
-    hostNumber?: string | null;
+    phoneNumberId: string;
+    apiVersion: string;
+    displayPhoneNumber?: string | null;
+    verifiedName?: string | null;
+    qualityRating?: string | null;
+    templates?: {
+      booking: string | null;
+      feePaid: string | null;
+      feeReminder: string | null;
+    };
     error?: string | null;
   } | null>(null);
-  const [openwaLoading, setOpenwaLoading] = useState(false);
-  const [openwaResetting, setOpenwaResetting] = useState(false);
+  const [waChecking, setWaChecking] = useState(false);
+  const [waTesting, setWaTesting] = useState(false);
+  const [testWaPhone, setTestWaPhone] = useState("");
   const [bookings, setBookings] = useState<SeatBookingRecord[]>([]);
   const [seatOverrides, setSeatOverrides] = useState<SeatOverrideRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditRecord[]>([]);
@@ -334,30 +337,25 @@ export function AdminPortalClient({
     };
   }, [applyDashboardPayload, authenticated, date, showToast]);
 
-  // Keep OpenWA background worker status & QR code live in the Fee Reminders tab
+  // Load Meta WhatsApp Cloud API verification status in the Fee Reminders tab
   useEffect(() => {
     if (!authenticated || activeTab !== "fees") return;
     let cancelled = false;
 
-    const poll = async () => {
+    const loadStatus = async () => {
       try {
-        const res = await fetch("/api/admin/openwa", { cache: "no-store" });
+        const res = await fetch("/api/admin/whatsapp", { cache: "no-store" });
         if (!res.ok || cancelled) return;
         const data = await res.json();
-        if (!cancelled) setOpenwaStatus(data);
+        if (!cancelled) setWaStatus(data);
       } catch {
-        // Silent poll failure
+        // Silent status check failure
       }
     };
 
-    void poll();
-    const timer = setInterval(() => {
-      void poll();
-    }, 2500);
-
+    void loadStatus();
     return () => {
       cancelled = true;
-      clearInterval(timer);
     };
   }, [activeTab, authenticated]);
 
@@ -446,68 +444,74 @@ export function AdminPortalClient({
       );
       await loadDashboard(activeDate);
     } catch {
-      showToast("error", "Network error sending OpenWA fee reminders.");
+      showToast("error", "Network error sending WhatsApp fee reminders.");
     } finally {
       setPreparingBulkReminders(false);
     }
   };
 
-  const handleCheckOpenWa = async (initSession = false) => {
-    setOpenwaLoading(true);
+  const handleCheckWhatsApp = async () => {
+    setWaChecking(true);
     try {
-      const res = await fetch("/api/admin/openwa", {
-        method: initSession ? "POST" : "GET",
-        headers: initSession
-          ? { "Content-Type": "application/json" }
-          : undefined,
-        body: initSession ? JSON.stringify({ action: "init" }) : undefined,
+      const res = await fetch("/api/admin/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "check" }),
         cache: "no-store",
       });
       const data = await res.json();
-      setOpenwaStatus(data);
+      setWaStatus(data);
       if (data.connected) {
         showToast(
           "success",
-          `OpenWA connected${data.hostNumber ? ` (${data.hostNumber})` : ""}.`
+          `Meta Cloud API connected${
+            data.displayPhoneNumber ? ` (${data.displayPhoneNumber})` : ""
+          }.`
         );
-      } else if (!data.reachable) {
+      } else {
         showToast(
           "error",
-          data.error || "OpenWA server not running at OPENWA_API_URL."
+          data.error || "Meta WhatsApp Cloud API not configured."
         );
       }
     } catch {
-      showToast("error", "Could not reach /api/admin/openwa.");
+      showToast("error", "Could not reach /api/admin/whatsapp.");
     } finally {
-      setOpenwaLoading(false);
+      setWaChecking(false);
     }
   };
 
-  const handleResetOpenWa = async (mode: "reset" | "logout" = "reset") => {
-    setOpenwaResetting(true);
+  const handleSendTestWhatsApp = async (mode: "hello_world" | "text") => {
+    if (!testWaPhone.trim()) {
+      showToast("error", "Enter a 10-digit WhatsApp test number first.");
+      return;
+    }
+    setWaTesting(true);
     try {
-      const res = await fetch("/api/admin/openwa", {
+      const res = await fetch("/api/admin/whatsapp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: mode }),
+        body: JSON.stringify({
+          action: "test",
+          phone: testWaPhone.trim(),
+          mode,
+        }),
         cache: "no-store",
       });
       const data = await res.json();
-      setOpenwaStatus(data);
-      if (!res.ok || data.error) {
-        showToast("error", data.error || `Failed to ${mode} OpenWA session.`);
+      if (data.status) setWaStatus(data.status);
+      if (data.testResult?.ok) {
+        showToast("success", `Test message sent to ${data.testResult.phone}.`);
       } else {
         showToast(
-          "success",
-          mode === "logout"
-            ? "Old WhatsApp session logged out. Scan the new QR code once ready."
-            : "Session reset. Scan the new QR code once it appears."
+          "error",
+          data.testResult?.detail || "Meta test message failed."
         );
       }
     } catch {
-      showToast("error", `Failed to ${mode} OpenWA session.`);
+      showToast("error", "Network error sending Meta test message.");
     } finally {
-      setOpenwaResetting(false);
+      setWaTesting(false);
     }
   };
 
@@ -596,11 +600,11 @@ export function AdminPortalClient({
       setDispatchPreviewText(data.notification?.message ?? null);
       showToast(
         data.notification?.status === "sent" ? "success" : "error",
-        data.message || "OpenWA dispatch processed."
+        data.message || "WhatsApp dispatch processed."
       );
       await loadDashboard(date);
     } catch {
-      showToast("error", "Network error sending OpenWA WhatsApp message.");
+      showToast("error", "Network error sending WhatsApp message.");
     } finally {
       setNotifyingBookingId(null);
     }
@@ -1960,49 +1964,31 @@ export function AdminPortalClient({
               )}
             </div>
 
-            {/* OpenWA WhatsApp Engine & Fee Reminders */}
+            {/* Meta WhatsApp Cloud API Engine & Fee Reminders */}
             <div className="glass-pod rounded-[20px] p-6 lg:col-span-12">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#e5dec8] pb-4">
                 <div>
                   <h2 className="font-display inline-flex items-center gap-2 text-lg font-semibold text-[#15130e]">
                     <MessageSquare className="h-4 w-4 text-[#0e7a51]" />
-                    OpenWA WhatsApp Fee Reminders ({date})
+                    Meta WhatsApp Cloud Reminders ({date})
                   </h2>
                   <p className="mt-0.5 text-xs text-[#6d6554]">
                     {notificationProvider.configured
-                      ? "Powered by OpenWA (built-in locally or hosted on SnapDeploy/Render). Scan the QR once to send WhatsApp confirmations & reminders directly."
-                      : "Set OPENWA_API_URL in .env.local (local) or Vercel Environment Variables (SnapDeploy/Render URL)."}
+                      ? "Powered directly by Meta WhatsApp Cloud API on Vercel — no external Chrome/Render server needed."
+                      : "Set WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID in Vercel or .env.local."}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={openwaLoading || openwaResetting}
-                    onClick={() => handleCheckOpenWa(true)}
+                    disabled={waChecking}
+                    onClick={handleCheckWhatsApp}
                     className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold disabled:opacity-50"
                   >
-                    <QrCode className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-3.5 w-3.5" />
                     <span>
-                      {openwaLoading
-                        ? "Checking OpenWA…"
-                        : "Connect / QR Status"}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={openwaResetting || openwaLoading}
-                    onClick={() => handleResetOpenWa("logout")}
-                    className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#9b1c1c] disabled:opacity-50"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>
-                      {openwaResetting
-                        ? "Logging Out…"
-                        : openwaStatus?.connected
-                          ? "Logout Old Session"
-                          : "Reset / New QR"}
+                      {waChecking ? "Verifying API…" : "Verify Meta API"}
                     </span>
                   </button>
 
@@ -2015,69 +2001,92 @@ export function AdminPortalClient({
                     <MessageSquare className="h-3.5 w-3.5 text-[#8fd3b0]" />
                     <span>
                       {preparingBulkReminders
-                        ? "Sending via OpenWA…"
+                        ? "Sending via Meta API…"
                         : `Send All Due (${stats.pendingCount})`}
                     </span>
                   </button>
                 </div>
               </div>
 
-              {openwaStatus && (
-                <div className="mb-4 flex flex-col items-start justify-between gap-4 rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-4 sm:flex-row sm:items-center">
+              {waStatus && (
+                <div className="mb-4 flex flex-col items-start justify-between gap-4 rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-4 lg:flex-row lg:items-center">
                   <div className="space-y-1 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono-code font-bold text-[#15130e]">
-                        OpenWA Session: {openwaStatus.sessionId}
+                        Meta Graph {waStatus.apiVersion}
                       </span>
                       <span
                         className={`font-mono-code rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                          openwaStatus.connected
+                          waStatus.connected
                             ? "bg-[#e9f0e6] text-[#0e7a51]"
-                            : openwaStatus.reachable
-                              ? "bg-[#fef3c7] text-[#92400e]"
-                              : "bg-[#fde8e8] text-[#9b1c1c]"
+                            : waStatus.configured
+                              ? "bg-[#fde8e8] text-[#9b1c1c]"
+                              : "bg-[#fef3c7] text-[#92400e]"
                         }`}
                       >
-                        {openwaStatus.connected
+                        {waStatus.connected
                           ? `Connected${
-                              openwaStatus.hostNumber
-                                ? ` (${openwaStatus.hostNumber})`
+                              waStatus.displayPhoneNumber
+                                ? ` (${waStatus.displayPhoneNumber})`
                                 : ""
                             }`
-                          : openwaStatus.reachable
-                            ? `State: ${openwaStatus.state}`
-                            : "Server Not Running"}
+                          : waStatus.configured
+                            ? "Token / API Error"
+                            : "Not Configured"}
                       </span>
+                      {waStatus.verifiedName && (
+                        <span className="font-mono-code rounded-full border border-[#d9d4c8] bg-white px-2 py-0.5 text-[10px] text-[#15130e]">
+                          {waStatus.verifiedName}
+                        </span>
+                      )}
                     </div>
                     <p className="font-mono-code text-[11px] text-[#6d6554]">
-                      Endpoint: {openwaStatus.apiUrl || "Not set"}
+                      Phone Number ID: {waStatus.phoneNumberId || "Not set"} •
+                      Templates:{" "}
+                      {waStatus.templates?.booking ||
+                      waStatus.templates?.feePaid ||
+                      waStatus.templates?.feeReminder
+                        ? [
+                            waStatus.templates.booking && "Booking",
+                            waStatus.templates.feePaid && "FeePaid",
+                            waStatus.templates.feeReminder && "Reminder",
+                          ]
+                            .filter(Boolean)
+                            .join(", ")
+                        : "24h Text Mode (no custom templates set)"}
                     </p>
-                    {openwaStatus.error && (
+                    {waStatus.error && (
                       <p className="text-[11px] text-[#9b1c1c]">
-                        {openwaStatus.error}
-                      </p>
-                    )}
-                    {!openwaStatus.reachable && (
-                      <p className="font-mono-code text-[10px] text-[#6d6554]">
-                        Click <strong>Connect / QR Status</strong> above to wake
-                        or check your OpenWA service.
+                        {waStatus.error}
                       </p>
                     )}
                   </div>
 
-                  {openwaStatus.qrCode && !openwaStatus.connected && (
-                    <div className="flex flex-col items-center rounded-xl border border-[#d9d4c8] bg-white p-2.5">
-                      <Image
-                        src={openwaStatus.qrCode}
-                        alt="OpenWA WhatsApp QR Code"
-                        width={160}
-                        height={160}
-                        unoptimized
-                        className="h-40 w-40 object-contain"
+                  {waStatus.configured && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="tel"
+                        value={testWaPhone}
+                        onChange={(e) => setTestWaPhone(e.target.value)}
+                        placeholder="Test No (e.g. 9876543210)"
+                        className="font-mono-code w-48 rounded-lg border border-[#d9d4c8] bg-white px-2.5 py-1.5 text-[11px] text-[#15130e] focus:border-[#0e7a51] focus:outline-none"
                       />
-                      <span className="font-mono-code mt-1.5 text-[10px] text-[#6d6554]">
-                        Scan in WhatsApp Linked Devices
-                      </span>
+                      <button
+                        type="button"
+                        disabled={waTesting || !testWaPhone.trim()}
+                        onClick={() => handleSendTestWhatsApp("hello_world")}
+                        className="btn-glass-solarium font-display cursor-pointer px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {waTesting ? "Sending…" : "Send hello_world"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={waTesting || !testWaPhone.trim()}
+                        onClick={() => handleSendTestWhatsApp("text")}
+                        className="btn-glass-solarium font-display cursor-pointer px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        Send Text
+                      </button>
                     </div>
                   )}
                 </div>
@@ -2087,7 +2096,7 @@ export function AdminPortalClient({
                 <div className="rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-5 text-xs text-[#6d6554]">
                   Click <strong>Send Reminder</strong> next to any due student
                   above, or click <strong>Send All Due</strong> to dispatch
-                  automatic WhatsApp fee reminders via OpenWA for {date}.
+                  WhatsApp fee reminders via Meta Cloud API for {date}.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -2389,11 +2398,11 @@ export function AdminPortalClient({
                 <div>
                   <h2 className="font-display inline-flex items-center gap-2 text-lg font-semibold text-[#15130e]">
                     <MessageSquare className="h-4 w-4 text-[#0e7a51]" />
-                    OpenWA WhatsApp Dispatch Log
+                    Meta WhatsApp Cloud Dispatch Log
                   </h2>
                   <p className="mt-0.5 text-xs text-[#6d6554]">
                     Automatic registration numbers, booking confirmations & fee
-                    reminders sent via OpenWA.
+                    reminders sent via Meta WhatsApp Cloud API.
                   </p>
                 </div>
                 <span
@@ -2404,8 +2413,8 @@ export function AdminPortalClient({
                   }`}
                 >
                   {notificationProvider.configured
-                    ? "OpenWA Gateway Configured"
-                    : "Set OPENWA_API_URL in .env.local"}
+                    ? "Meta Cloud API Configured"
+                    : "Set WHATSAPP_CLOUD_ACCESS_TOKEN"}
                 </span>
               </div>
 

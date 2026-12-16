@@ -1,10 +1,8 @@
 import { ObjectId } from "mongodb";
-import QRCode from "qrcode";
 import {
   getBookingsCollection,
   getNotificationLogsCollection,
 } from "./mongodb";
-import { ensureOpenWaBackgroundRunning } from "./openwa-manager";
 import {
   NotificationDeliveryStatus,
   NotificationEventType,
@@ -31,59 +29,72 @@ export interface DispatchNotificationResult {
   providerResponse?: string;
 }
 
-export interface OpenWaConfig {
+export interface WhatsAppCloudConfig {
   configured: boolean;
-  apiUrl: string;
-  apiKey: string;
-  sessionId: string;
-}
-
-export interface OpenWaStatusSnapshot {
-  configured: boolean;
-  apiUrl: string;
-  sessionId: string;
-  reachable: boolean;
-  connected: boolean;
-  state: string;
-  qrCode?: string | null;
-  hostNumber?: string | null;
-  error?: string | null;
-}
-
-export function getOpenWaConfig(): OpenWaConfig {
-  const envUrl = process.env.OPENWA_API_URL?.trim();
-  const isVercel = Boolean(process.env.VERCEL);
-  const rawUrl = envUrl || (isVercel ? "" : "http://127.0.0.1:8002");
-  const normalizedUrl =
-    rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl;
-  const apiUrl = normalizedUrl.replace(/\/+$/, "");
-  const apiKey = process.env.OPENWA_API_KEY?.trim() || "";
-  const sessionId = process.env.OPENWA_SESSION_ID?.trim() || "vidya-library";
-
-  return {
-    configured: apiUrl.length > 0,
-    apiUrl,
-    apiKey,
-    sessionId,
+  accessToken: string;
+  phoneNumberId: string;
+  apiVersion: string;
+  languageCode: string;
+  templates: {
+    booking: string;
+    feePaid: string;
+    feeReminder: string;
   };
 }
 
-function isRemoteOpenWaUrl(apiUrl: string): boolean {
-  try {
-    const parsed = new URL(apiUrl);
-    return parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost";
-  } catch {
-    return false;
-  }
+export interface WhatsAppCloudStatusSnapshot {
+  configured: boolean;
+  connected: boolean;
+  phoneNumberId: string;
+  apiVersion: string;
+  displayPhoneNumber?: string | null;
+  verifiedName?: string | null;
+  qualityRating?: string | null;
+  templates: {
+    booking: string | null;
+    feePaid: string | null;
+    feeReminder: string | null;
+  };
+  error?: string | null;
+}
+
+function stripQuotes(value: string | undefined): string {
+  return (value?.trim() || "").replace(/^["']|["']$/g, "");
+}
+
+export function getWhatsAppCloudConfig(): WhatsAppCloudConfig {
+  const accessToken = stripQuotes(process.env.WHATSAPP_CLOUD_ACCESS_TOKEN);
+  const phoneNumberId = stripQuotes(process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID);
+  const apiVersion =
+    stripQuotes(process.env.WHATSAPP_CLOUD_API_VERSION) || "v21.0";
+  const languageCode =
+    stripQuotes(process.env.WHATSAPP_CLOUD_LANGUAGE) || "en_US";
+
+  const booking = stripQuotes(process.env.WHATSAPP_TEMPLATE_BOOKING);
+  const feePaid = stripQuotes(process.env.WHATSAPP_TEMPLATE_FEE_PAID);
+  const feeReminder = stripQuotes(process.env.WHATSAPP_TEMPLATE_FEE_REMINDER);
+
+  return {
+    configured: Boolean(accessToken && phoneNumberId),
+    accessToken,
+    phoneNumberId,
+    apiVersion,
+    languageCode,
+    templates: {
+      booking,
+      feePaid,
+      feeReminder,
+    },
+  };
 }
 
 export function getNotificationProviderStatus() {
-  const openwa = getOpenWaConfig();
+  const cfg = getWhatsAppCloudConfig();
   return {
-    configured: openwa.configured,
-    activeProvider: "openwa",
-    apiUrl: openwa.apiUrl,
-    sessionId: openwa.sessionId,
+    configured: cfg.configured,
+    activeProvider: "whatsapp_cloud",
+    phoneNumberId: cfg.phoneNumberId,
+    apiVersion: cfg.apiVersion,
   };
 }
 
@@ -110,362 +121,294 @@ export function formatWhatsAppMessageText(input: {
   return `Vidya Library: Hi ${input.studentName}, Seat ${input.seatId} (${input.timingLabel}, ${input.date}) is successfully booked! Reg No: ${input.registrationNumber}. Fee Due: ₹${input.price} (Pay at Billing Counter).`;
 }
 
-function buildOpenWaHeaders(apiKey: string): Record<string, string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+export async function getWhatsAppCloudStatus(): Promise<WhatsAppCloudStatusSnapshot> {
+  const cfg = getWhatsAppCloudConfig();
+  const templates = {
+    booking: cfg.templates.booking || null,
+    feePaid: cfg.templates.feePaid || null,
+    feeReminder: cfg.templates.feeReminder || null,
   };
-  if (apiKey) {
-    headers["X-API-Key"] = apiKey;
-    headers["api_key"] = apiKey;
-  }
-  return headers;
-}
 
-async function renderQrToDataUrl(raw: unknown): Promise<string | null> {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("data:image")) return trimmed;
-  if (trimmed.startsWith("<svg")) {
-    return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
-  }
-  try {
-    return await QRCode.toDataURL(trimmed, {
-      margin: 2,
-      width: 240,
-      color: { dark: "#15130e", light: "#ffffff" },
-    });
-  } catch {
-    return null;
-  }
-}
-
-export async function getOpenWaStatus(): Promise<OpenWaStatusSnapshot> {
-  const cfg = getOpenWaConfig();
   if (!cfg.configured) {
     return {
       configured: false,
-      apiUrl: "",
-      sessionId: cfg.sessionId,
-      reachable: false,
       connected: false,
-      state: "unconfigured",
+      phoneNumberId: cfg.phoneNumberId,
+      apiVersion: cfg.apiVersion,
+      templates,
       error: process.env.VERCEL
-        ? "OPENWA_API_URL is not configured in Vercel Environment Variables."
-        : "OPENWA_API_URL is not configured in .env.local.",
+        ? "Set WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID in Vercel Environment Variables."
+        : "Set WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID in .env.local.",
     };
   }
 
-  const headers = buildOpenWaHeaders(cfg.apiKey);
-  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
-
-  // 1. Check OpenWA HTTP API /health endpoint
   try {
-    const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
-    const healthRes = await fetch(`${baseRoot}/health`, {
+    const url = `https://graph.facebook.com/${encodeURIComponent(
+      cfg.apiVersion
+    )}/${encodeURIComponent(
+      cfg.phoneNumberId
+    )}?fields=display_phone_number,verified_name,quality_rating`;
+
+    const res = await fetch(url, {
       method: "GET",
-      headers,
+      headers: {
+        Authorization: `Bearer ${cfg.accessToken}`,
+      },
       cache: "no-store",
-      signal: AbortSignal.timeout(isRemote ? 10000 : 3500),
+      signal: AbortSignal.timeout(7000),
     });
 
-    if (healthRes.ok) {
-      const health = (await healthRes.json().catch(() => ({}))) as {
-        connected?: boolean;
-        qr?: string | null;
-        startupError?: string | null;
-        session?: {
-          ready?: boolean;
-          status?: string;
-          state?: string;
-        };
-      };
-
-      const connected =
-        Boolean(health.connected) || Boolean(health.session?.ready);
-      const state = String(
-        health.session?.state ||
-          health.session?.status ||
-          (connected ? "CONNECTED" : "WAITING_QR")
-      ).toUpperCase();
-
-      let qrCode: string | null = null;
-      if (!connected) {
-        let rawQr = health.qr ?? null;
-        if (!rawQr) {
-          const qrRes = await fetch(`${baseRoot}/qr`, {
-            method: "GET",
-            headers,
-            cache: "no-store",
-            signal: AbortSignal.timeout(isRemote ? 5000 : 2500),
-          }).catch(() => null);
-          if (qrRes?.ok) {
-            const qrData = (await qrRes.json().catch(() => ({}))) as {
-              qr?: string;
-            };
-            rawQr = qrData.qr ?? null;
-          }
-        }
-        qrCode = await renderQrToDataUrl(rawQr);
-      }
-
-      let hostNumber: string | null = null;
-      if (connected) {
-        const hostRes = await fetch(`${baseRoot}/getHostNumber`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ args: {} }),
-          cache: "no-store",
-          signal: AbortSignal.timeout(isRemote ? 5000 : 2500),
-        }).catch(() => null);
-        if (hostRes?.ok) {
-          const hostData = (await hostRes.json().catch(() => ({}))) as {
-            response?: string;
-          };
-          hostNumber = hostData.response ?? null;
-        }
-      }
-
-      return {
-        configured: true,
-        apiUrl: cfg.apiUrl,
-        sessionId: cfg.sessionId,
-        reachable: true,
-        connected,
-        state,
-        qrCode,
-        hostNumber,
-        error: health.startupError ?? null,
-      };
-    }
-  } catch {
-    // Fall through to remote session-router check / unreachable
-  }
-
-  // 2. Fallback for external multi-session OpenWA REST containers (/api/sessions/{sessionId})
-  try {
-    const sessionUrl = `${cfg.apiUrl}/sessions/${encodeURIComponent(
-      cfg.sessionId
-    )}`;
-    const res = await fetch(sessionUrl, {
-      method: "GET",
-      headers,
-      cache: "no-store",
-      signal: AbortSignal.timeout(3000),
-    });
-    if (res.ok) {
-      const data = (await res.json().catch(() => ({}))) as {
-        status?: string;
-        state?: string;
-        connected?: boolean;
-        phoneNumber?: string;
-      };
-      const connected = Boolean(data.connected);
-      const state = String(data.status || data.state || "UNKNOWN").toUpperCase();
-      return {
-        configured: true,
-        apiUrl: cfg.apiUrl,
-        sessionId: cfg.sessionId,
-        reachable: true,
-        connected,
-        state,
-        hostNumber: data.phoneNumber ?? null,
-        error: null,
-      };
-    }
-  } catch {
-    // Server down
-  }
-
-  return {
-    configured: true,
-    apiUrl: cfg.apiUrl,
-    sessionId: cfg.sessionId,
-    reachable: false,
-    connected: false,
-    state: isRemote ? "unreachable" : "starting",
-    error: isRemote
-      ? `Remote OpenWA service at ${cfg.apiUrl} is unreachable or still waking up. Wait a few seconds and retry.`
-      : "Background OpenWA worker has not finished starting yet.",
-  };
-}
-
-export async function initOpenWaSession(): Promise<OpenWaStatusSnapshot> {
-  const boot = await ensureOpenWaBackgroundRunning();
-  const status = await getOpenWaStatus();
-  if (!boot.started && !status.reachable && boot.error) {
-    return { ...status, error: boot.error };
-  }
-  return status;
-}
-
-export async function resetOpenWaSession(
-  mode: "reset" | "logout" = "reset"
-): Promise<OpenWaStatusSnapshot> {
-  const cfg = getOpenWaConfig();
-  if (!cfg.configured) {
-    return getOpenWaStatus();
-  }
-
-  await ensureOpenWaBackgroundRunning();
-  const headers = buildOpenWaHeaders(cfg.apiKey);
-  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
-  const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
-  const endpoint = mode === "logout" ? "logout" : "reset";
-
-  try {
-    let res = await fetch(`${baseRoot}/${endpoint}`, {
-      method: "POST",
-      headers,
-      body: "{}",
-      cache: "no-store",
-      signal: AbortSignal.timeout(isRemote ? 15000 : 10000),
-    });
-
-    if (res.status === 404 && endpoint === "logout") {
-      res = await fetch(`${baseRoot}/reset`, {
-        method: "POST",
-        headers,
-        body: "{}",
-        cache: "no-store",
-        signal: AbortSignal.timeout(isRemote ? 15000 : 10000),
-      });
-    }
-
-    if (res.status === 401) {
-      const status = await getOpenWaStatus();
-      return {
-        ...status,
-        error:
-          "OpenWA rejected authorization (HTTP 401). Make sure OPENWA_API_KEY in Vercel/.env.local matches Render.",
-      };
-    }
+    const data = (await res.json().catch(() => ({}))) as {
+      display_phone_number?: string;
+      verified_name?: string;
+      quality_rating?: string;
+      error?: { message?: string; code?: number };
+    };
 
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const status = await getOpenWaStatus();
       return {
-        ...status,
+        configured: true,
+        connected: false,
+        phoneNumberId: cfg.phoneNumberId,
+        apiVersion: cfg.apiVersion,
+        templates,
         error:
-          text ||
-          `Failed to ${endpoint} OpenWA session (HTTP ${res.status}).`,
+          data.error?.message ||
+          `Meta Graph API error (HTTP ${res.status}). Check your Access Token and Phone Number ID.`,
       };
     }
 
-    await new Promise((r) => setTimeout(r, 1200));
-    return await getOpenWaStatus();
-  } catch (err) {
-    const status = await getOpenWaStatus();
     return {
-      ...status,
+      configured: true,
+      connected: true,
+      phoneNumberId: cfg.phoneNumberId,
+      apiVersion: cfg.apiVersion,
+      displayPhoneNumber: data.display_phone_number ?? null,
+      verifiedName: data.verified_name ?? null,
+      qualityRating: data.quality_rating ?? null,
+      templates,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      connected: false,
+      phoneNumberId: cfg.phoneNumberId,
+      apiVersion: cfg.apiVersion,
+      templates,
       error:
         err instanceof Error
-          ? `Failed to ${endpoint} OpenWA session: ${err.message}`
-          : `Failed to ${endpoint} OpenWA session.`,
+          ? `Could not reach Meta Graph API: ${err.message}`
+          : "Could not reach Meta Graph API.",
     };
   }
 }
 
-async function sendViaOpenWa(
+async function callMetaMessagesApi(
+  cfg: WhatsAppCloudConfig,
+  payload: Record<string, unknown>
+): Promise<{
+  status: NotificationDeliveryStatus;
+  channel: string;
+  providerResponse: string;
+}> {
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(
+    cfg.apiVersion
+  )}/${encodeURIComponent(cfg.phoneNumberId)}/messages`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      messages?: Array<{ id?: string }>;
+      error?: { message?: string; code?: number; error_data?: { details?: string } };
+    };
+
+    if (res.ok) {
+      const msgId = data.messages?.[0]?.id;
+      return {
+        status: "sent",
+        channel: "whatsapp_cloud",
+        providerResponse: msgId
+          ? `Meta Cloud API sent (id: ${msgId})`
+          : "Sent via Meta WhatsApp Cloud API",
+      };
+    }
+
+    const code = data.error?.code;
+    const detail = data.error?.error_data?.details || data.error?.message || "";
+    if (code === 131047) {
+      return {
+        status: "failed",
+        channel: "whatsapp_cloud",
+        providerResponse:
+          "Meta error 131047: Outside 24h window — configure an approved Utility template (WHATSAPP_TEMPLATE_*) or send a message from this student number first during testing.",
+      };
+    }
+    if (code === 190) {
+      return {
+        status: "failed",
+        channel: "whatsapp_cloud",
+        providerResponse:
+          "Meta error 190: WHATSAPP_CLOUD_ACCESS_TOKEN expired or invalid. Generate a permanent System User token in Meta Business Settings.",
+      };
+    }
+
+    return {
+      status: "failed",
+      channel: "whatsapp_cloud",
+      providerResponse:
+        detail.slice(0, 220) || `Meta Cloud API HTTP ${res.status}`,
+    };
+  } catch (err) {
+    return {
+      status: "failed",
+      channel: "whatsapp_cloud",
+      providerResponse:
+        err instanceof Error
+          ? `Meta Cloud API request failed: ${err.message}`
+          : "Meta Cloud API request failed.",
+    };
+  }
+}
+
+async function sendViaWhatsAppCloud(
   waDigits: string,
+  input: DispatchNotificationInput,
   message: string
 ): Promise<{
   status: NotificationDeliveryStatus;
   channel: string;
   providerResponse: string;
 }> {
-  const cfg = getOpenWaConfig();
+  const cfg = getWhatsAppCloudConfig();
   if (!cfg.configured) {
     return {
       status: "queued_local",
-      channel: "openwa_unconfigured",
-      providerResponse: "Configure OPENWA_API_URL in .env.local.",
-    };
-  }
-
-  await ensureOpenWaBackgroundRunning();
-
-  const chatId = `${waDigits}@c.us`;
-  const headers = buildOpenWaHeaders(cfg.apiKey);
-  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
-
-  try {
-    // 1. Primary OpenWA API: POST /sendText
-    const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
-    const easyRes = await fetch(`${baseRoot}/sendText`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        args: {
-          to: chatId,
-          content: message,
-        },
-      }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(isRemote ? 6500 : 8000),
-    });
-
-    if (easyRes.ok) {
-      const txt = await easyRes.text();
-      return {
-        status: "sent",
-        channel: "openwa",
-        providerResponse: txt.slice(0, 220) || `Sent to ${chatId} via OpenWA`,
-      };
-    }
-
-    // 2. Fallback to external OpenWA REST v5 multi-session path if 404
-    if (easyRes.status === 404) {
-      const v5Url = `${cfg.apiUrl}/sessions/${encodeURIComponent(
-        cfg.sessionId
-      )}/messages/send-text`;
-      const v5Res = await fetch(v5Url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ chatId, text: message }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(isRemote ? 4000 : 8000),
-      });
-      const v5Txt = await v5Res.text();
-      return {
-        status: v5Res.ok ? "sent" : "failed",
-        channel: "openwa",
-        providerResponse:
-          v5Txt.slice(0, 220) || `OpenWA HTTP ${v5Res.status}`,
-      };
-    }
-
-    if (easyRes.status === 401) {
-      return {
-        status: "failed",
-        channel: "openwa",
-        providerResponse:
-          "OpenWA unauthorized (HTTP 401): Check OPENWA_API_KEY matches Render.",
-      };
-    }
-
-    const errTxt = (await easyRes.text()).trim();
-    const isHtml =
-      errTxt.startsWith("<") || errTxt.toLowerCase().includes("<!doctype");
-    const cleanErr = isHtml
-      ? `OpenWA host returned HTTP ${easyRes.status} (server restarting or out of memory on 512 MB tier).`
-      : errTxt.slice(0, 220) ||
-        `OpenWA HTTP ${easyRes.status} (Check QR scan in Admin)`;
-
-    return {
-      status: "failed",
-      channel: "openwa",
-      providerResponse: cleanErr,
-    };
-  } catch (err) {
-    return {
-      status: "failed",
-      channel: "openwa",
+      channel: "whatsapp_cloud_unconfigured",
       providerResponse:
-        err instanceof Error
-          ? `OpenWA background worker unavailable: ${err.message}`
-          : "OpenWA background worker unavailable.",
+        "Configure WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID.",
     };
   }
+
+  const templateName =
+    input.eventType === "fee_paid"
+      ? cfg.templates.feePaid
+      : input.eventType === "fee_reminder"
+        ? cfg.templates.feeReminder
+        : cfg.templates.booking;
+
+  if (templateName) {
+    const amount =
+      input.eventType === "fee_paid"
+        ? input.amountPaid > 0
+          ? input.amountPaid
+          : input.price
+        : input.eventType === "fee_reminder"
+          ? Math.max(input.price - input.amountPaid, 0)
+          : input.price;
+
+    return callMetaMessagesApi(cfg, {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: waDigits,
+      type: "template",
+      template: {
+        name: templateName,
+        language: { code: cfg.languageCode },
+        components: [
+          {
+            type: "body",
+            parameters: [
+              { type: "text", text: input.studentName },
+              { type: "text", text: input.seatId },
+              { type: "text", text: input.timingLabel },
+              { type: "text", text: input.date },
+              { type: "text", text: input.registrationNumber },
+              { type: "text", text: `₹${amount}` },
+            ],
+          },
+        ],
+      },
+    });
+  }
+
+  return callMetaMessagesApi(cfg, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: waDigits,
+    type: "text",
+    text: {
+      preview_url: false,
+      body: message,
+    },
+  });
+}
+
+export async function sendTestWhatsAppMessage(
+  rawPhone: string,
+  mode: "hello_world" | "text" = "hello_world"
+): Promise<{
+  ok: boolean;
+  phone: string;
+  detail: string;
+}> {
+  const cfg = getWhatsAppCloudConfig();
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      phone: rawPhone,
+      detail:
+        "Set WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID first.",
+    };
+  }
+
+  const parsed = normalizeCustomerPhone(rawPhone);
+  if (!parsed.valid) {
+    return {
+      ok: false,
+      phone: rawPhone,
+      detail: "Enter a valid 10-digit mobile number.",
+    };
+  }
+
+  const payload =
+    mode === "hello_world"
+      ? {
+          messaging_product: "whatsapp",
+          to: parsed.waDigits,
+          type: "template",
+          template: {
+            name: "hello_world",
+            language: { code: "en_US" },
+          },
+        }
+      : {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: parsed.waDigits,
+          type: "text",
+          text: {
+            preview_url: false,
+            body: "Vidya Library: Meta WhatsApp Cloud API test message connected successfully!",
+          },
+        };
+
+  const result = await callMetaMessagesApi(cfg, payload);
+  return {
+    ok: result.status === "sent",
+    phone: parsed.e164,
+    detail: result.providerResponse,
+  };
 }
 
 export async function dispatchStudentNotification(
@@ -476,7 +419,7 @@ export async function dispatchStudentNotification(
   const message = formatWhatsAppMessageText(input);
 
   const delivery = parsedPhone.valid
-    ? await sendViaOpenWa(parsedPhone.waDigits, message)
+    ? await sendViaWhatsAppCloud(parsedPhone.waDigits, input, message)
     : {
         status: "failed" as const,
         channel: "invalid_phone",
@@ -515,7 +458,7 @@ export async function dispatchStudentNotification(
       ),
     ]);
   } catch {
-    // Non-fatal if audit log write fails
+    // Non-fatal if log write fails
   }
 
   return {

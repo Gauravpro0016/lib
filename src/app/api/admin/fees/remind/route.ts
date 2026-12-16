@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
       actor: auth.session.sub,
       ip: auth.ip,
       target: date,
-      details: `Dispatched ${reminders.length} OpenWA fee reminder(s) for ${date}`,
+      details: `Dispatched ${reminders.length} Meta WhatsApp Cloud reminder(s) for ${date}`,
     });
 
     const autoSent = reminders.filter((r) => r.status === "sent").length;
@@ -97,10 +97,10 @@ export async function POST(request: NextRequest) {
       reminders,
       message:
         autoSent > 0
-          ? `Sent ${autoSent} of ${reminders.length} automatic WhatsApp fee reminder(s) via OpenWA.`
+          ? `Sent ${autoSent} of ${reminders.length} WhatsApp fee reminder(s) via Meta Cloud API.`
           : failed > 0
-            ? `Attempted ${reminders.length} OpenWA reminder(s), ${failed} failed. Start OpenWA and scan QR in Admin.`
-            : `Logged ${reminders.length} reminder(s). Configure OPENWA_API_URL in .env.local and start OpenWA.`,
+            ? `Attempted ${reminders.length} reminder(s), ${failed} failed. Check Meta WhatsApp Cloud status in Admin.`
+            : `Logged ${reminders.length} reminder(s). Configure WHATSAPP_CLOUD_ACCESS_TOKEN and WHATSAPP_CLOUD_PHONE_NUMBER_ID.`,
     });
   } catch (error) {
     return NextResponse.json(

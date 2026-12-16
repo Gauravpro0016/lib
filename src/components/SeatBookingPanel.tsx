@@ -522,7 +522,7 @@ export function SeatBookingPanel({
           </div>
           <p className="text-[11px] leading-relaxed text-[#6d6554]">
             {lastReceipt.smsStatus === "sent"
-              ? `OpenWA WhatsApp confirmation sent to ${lastReceipt.phone}.`
+              ? `WhatsApp confirmation sent to ${lastReceipt.phone}.`
               : `Registered for ${lastReceipt.phone}. Keep your Registration Number for desk verification.`}
           </p>
           <button
