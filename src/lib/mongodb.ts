@@ -96,12 +96,15 @@ declare global {
 const DEFAULT_URI = "mongodb://127.0.0.1:27017/vidya_library";
 
 async function getClient(): Promise<MongoClient> {
-  const uri = process.env.MONGODB_URI?.trim() || DEFAULT_URI;
+  const rawUri = process.env.MONGODB_URI?.trim() || DEFAULT_URI;
+  const uri = rawUri.replace(/^["']|["']$/g, "");
+  const isSrv = uri.startsWith("mongodb+srv://");
 
   if (!global._mongoClientPromise) {
     const client = new MongoClient(uri, {
-      serverSelectionTimeoutMS: 4000,
-      connectTimeoutMS: 4000,
+      serverSelectionTimeoutMS: isSrv ? 8000 : 4000,
+      connectTimeoutMS: isSrv ? 8000 : 4000,
+      autoSelectFamily: false,
     });
     global._mongoClientPromise = client.connect().catch((err) => {
       global._mongoClientPromise = undefined;

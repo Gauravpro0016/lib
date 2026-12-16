@@ -22,7 +22,8 @@ RUN npm install --no-save --omit=dev \
 COPY scripts/openwa-background.mjs ./scripts/openwa-background.mjs
 
 ENV OPENWA_HOST=0.0.0.0 \
-    PORT=10000
+    PORT=10000 \
+    NODE_OPTIONS="--max-old-space-size=192"
 EXPOSE 10000
 
 CMD ["node", "scripts/openwa-background.mjs"]

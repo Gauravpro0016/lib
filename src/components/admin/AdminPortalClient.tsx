@@ -165,6 +165,7 @@ export function AdminPortalClient({
     error?: string | null;
   } | null>(null);
   const [openwaLoading, setOpenwaLoading] = useState(false);
+  const [openwaResetting, setOpenwaResetting] = useState(false);
   const [bookings, setBookings] = useState<SeatBookingRecord[]>([]);
   const [seatOverrides, setSeatOverrides] = useState<SeatOverrideRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditRecord[]>([]);
@@ -352,7 +353,7 @@ export function AdminPortalClient({
     void poll();
     const timer = setInterval(() => {
       void poll();
-    }, 4500);
+    }, 2500);
 
     return () => {
       cancelled = true;
@@ -456,6 +457,10 @@ export function AdminPortalClient({
     try {
       const res = await fetch("/api/admin/openwa", {
         method: initSession ? "POST" : "GET",
+        headers: initSession
+          ? { "Content-Type": "application/json" }
+          : undefined,
+        body: initSession ? JSON.stringify({ action: "init" }) : undefined,
         cache: "no-store",
       });
       const data = await res.json();
@@ -475,6 +480,32 @@ export function AdminPortalClient({
       showToast("error", "Could not reach /api/admin/openwa.");
     } finally {
       setOpenwaLoading(false);
+    }
+  };
+
+  const handleResetOpenWa = async () => {
+    setOpenwaResetting(true);
+    try {
+      const res = await fetch("/api/admin/openwa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reset" }),
+        cache: "no-store",
+      });
+      const data = await res.json();
+      setOpenwaStatus(data);
+      if (!res.ok || data.error) {
+        showToast("error", data.error || "Failed to reset OpenWA session.");
+      } else {
+        showToast(
+          "success",
+          "Old device cleared. Scan the new QR code once it appears."
+        );
+      }
+    } catch {
+      showToast("error", "Failed to reset OpenWA session.");
+    } finally {
+      setOpenwaResetting(false);
     }
   };
 
@@ -1945,7 +1976,7 @@ export function AdminPortalClient({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={openwaLoading}
+                    disabled={openwaLoading || openwaResetting}
                     onClick={() => handleCheckOpenWa(true)}
                     className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold disabled:opacity-50"
                   >
@@ -1954,6 +1985,20 @@ export function AdminPortalClient({
                       {openwaLoading
                         ? "Checking OpenWA…"
                         : "Connect / QR Status"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={openwaResetting || openwaLoading}
+                    onClick={() => handleResetOpenWa()}
+                    className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#9b1c1c] disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>
+                      {openwaResetting
+                        ? "Resetting…"
+                        : "Link New Device"}
                     </span>
                   </button>
 

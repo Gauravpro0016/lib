@@ -125,6 +125,8 @@ let latestQr = null;
 let clientStarted = false;
 let startupError = null;
 let statusMessage = "Starting browser engine...";
+let ignoreEnvSessionSeed = false;
+let bootGeneration = 0;
 
 function isAuthorized(req) {
   if (!apiKey) return true;
@@ -283,6 +285,62 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && pathname === "/reset") {
+      if (!isAuthorized(req)) {
+        sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+
+      ignoreEnvSessionSeed = true;
+      bootGeneration += 1;
+
+      latestQr = null;
+      clientStarted = false;
+      startupError = null;
+      statusMessage = "Resetting session for new device QR...";
+      try {
+        if (waClient && typeof waClient.stop === "function") {
+          await waClient.stop("manual-reset").catch(() => {});
+        } else if (coreClient && typeof coreClient.stop === "function") {
+          await coreClient.stop("manual-reset").catch(() => {});
+        }
+      } catch {
+        // Ignore stop error on reset
+      }
+      waClient = null;
+      coreClient = null;
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        fs.rmSync(path.join(sessionDir, `${sessionId}.data.json`), {
+          force: true,
+        });
+      } catch (rmErr) {
+        appendLog(
+          "warn",
+          `Could not remove cached session file cleanly: ${
+            rmErr instanceof Error ? rmErr.message : String(rmErr)
+          }`
+        );
+      }
+      try {
+        fs.rmSync(path.join(sessionDir, `profile-${sessionId}`), {
+          recursive: true,
+          force: true,
+        });
+      } catch (rmErr) {
+        appendLog(
+          "warn",
+          `Old browser profile busy, rotating directory: ${
+            rmErr instanceof Error ? rmErr.message : String(rmErr)
+          }`
+        );
+      }
+      appendLog("reset", "Cleared cached OpenWA profile/session; starting fresh QR...");
+      void startOpenWaClient();
+      sendJson(res, 200, { ok: true, message: "Session reset and restarting" });
+      return;
+    }
+
     sendJson(res, 404, { error: "Not found" });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -315,6 +373,7 @@ server.listen(port, host, () => {
 });
 
 async function startOpenWaClient() {
+  const currentGen = bootGeneration;
   try {
     const { createClient } = require("@open-wa/core");
     const { Client } = require("@open-wa/client");
@@ -327,19 +386,35 @@ async function startOpenWaClient() {
             "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
+            "--no-first-run",
+            "--disable-extensions",
+            "--disable-default-apps",
+            "--disable-blink-features=AutomationControlled",
           ]
         : [];
 
-    statusMessage = "Launching headless WhatsApp Web browser...";
-    coreClient = await createClient({
+    const sessionDataSeed = ignoreEnvSessionSeed
+      ? undefined
+      : process.env.OPENWA_SESSION_DATA?.trim() || undefined;
+    const blockAssets = process.env.OPENWA_BLOCK_ASSETS !== "false";
+
+    statusMessage = sessionDataSeed
+      ? "Restoring saved WhatsApp session..."
+      : "Launching headless WhatsApp Web browser...";
+    const profileDirName =
+      currentGen > 0 ? `profile-${sessionId}-${currentGen}` : `profile-${sessionId}`;
+
+    const nextCore = await createClient({
       sessionId,
       driver: new PuppeteerDriver(),
       sessionDataPath: sessionDir,
-      userDataDir: path.join(sessionDir, `profile-${sessionId}`),
+      sessionData: sessionDataSeed,
+      userDataDir: path.join(sessionDir, profileDirName),
       executablePath,
       browserArgs: linuxBrowserArgs,
       browser: executablePath ? { download: "never" } : undefined,
       headless: true,
+      blockAssets,
       qrTimeoutMs: 0,
       authTimeoutMs: 0,
       killClientOnLogout: false,
@@ -347,7 +422,14 @@ async function startOpenWaClient() {
       logConsole: false,
     });
 
+    if (currentGen !== bootGeneration) {
+      await nextCore.stop("superseded-by-reset").catch(() => {});
+      return;
+    }
+    coreClient = nextCore;
+
     coreClient.events.on("launch.auth.qr.generated", (event) => {
+      if (currentGen !== bootGeneration) return;
       const qr = event?.details?.qr;
       if (!qr) return;
       latestQr = qr;
@@ -357,33 +439,34 @@ async function startOpenWaClient() {
     });
 
     coreClient.events.on("launch.auth.qr.scanned", () => {
+      if (currentGen !== bootGeneration) return;
       latestQr = null;
       statusMessage = "QR scanned, syncing WhatsApp session...";
       appendLog("status", "QR code scanned");
     });
 
     coreClient.events.on("launch.auth.qr.expired", () => {
+      if (currentGen !== bootGeneration) return;
       latestQr = null;
       statusMessage = "QR expired, refreshing...";
       appendLog("status", "QR code expired");
     });
 
-    coreClient.events.on("launch.auth.linkCode.generated", () => {
-      appendLog("status", "Link code generated");
-    });
-
-    waClient = new Client({
+    const nextWa = new Client({
       client: coreClient,
       transport: coreClient.getTransport(),
     });
+    waClient = nextWa;
 
-    await waClient.start();
+    await nextWa.start();
+    if (currentGen !== bootGeneration) return;
     clientStarted = true;
     latestQr = null;
     startupError = null;
     statusMessage = "Connected";
     appendLog("ready", `WhatsApp session ready (state=${coreClient.getState()})`);
   } catch (err) {
+    if (currentGen !== bootGeneration) return;
     startupError = err instanceof Error ? err.message : String(err);
     statusMessage = `Error: ${startupError}`;
     appendLog("error", err instanceof Error ? err.stack || err.message : String(err));

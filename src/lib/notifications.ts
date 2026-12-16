@@ -172,6 +172,7 @@ export async function getOpenWaStatus(): Promise<OpenWaStatusSnapshot> {
       const health = (await healthRes.json().catch(() => ({}))) as {
         connected?: boolean;
         qr?: string | null;
+        startupError?: string | null;
         session?: {
           ready?: boolean;
           status?: string;
@@ -233,7 +234,7 @@ export async function getOpenWaStatus(): Promise<OpenWaStatusSnapshot> {
         state,
         qrCode,
         hostNumber,
-        error: null,
+        error: health.startupError ?? null,
       };
     }
   } catch {
@@ -295,6 +296,49 @@ export async function initOpenWaSession(): Promise<OpenWaStatusSnapshot> {
     return { ...status, error: boot.error };
   }
   return status;
+}
+
+export async function resetOpenWaSession(): Promise<OpenWaStatusSnapshot> {
+  const cfg = getOpenWaConfig();
+  if (!cfg.configured) {
+    return getOpenWaStatus();
+  }
+
+  await ensureOpenWaBackgroundRunning();
+  const headers = buildOpenWaHeaders(cfg.apiKey);
+  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
+  const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
+
+  try {
+    const res = await fetch(`${baseRoot}/reset`, {
+      method: "POST",
+      headers,
+      body: "{}",
+      cache: "no-store",
+      signal: AbortSignal.timeout(isRemote ? 15000 : 10000),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const status = await getOpenWaStatus();
+      return {
+        ...status,
+        error: text || `Failed to reset OpenWA session (HTTP ${res.status}).`,
+      };
+    }
+
+    await new Promise((r) => setTimeout(r, 1200));
+    return await getOpenWaStatus();
+  } catch (err) {
+    const status = await getOpenWaStatus();
+    return {
+      ...status,
+      error:
+        err instanceof Error
+          ? `Failed to reset OpenWA session: ${err.message}`
+          : "Failed to reset OpenWA session.",
+    };
+  }
 }
 
 async function sendViaOpenWa(
