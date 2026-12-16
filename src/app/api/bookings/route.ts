@@ -13,7 +13,6 @@ import {
   serializeSeatOverride,
 } from "@/lib/mongodb";
 import { dispatchStudentNotification } from "@/lib/notifications";
-import { getPhonePeConfig } from "@/lib/phonepe";
 import {
   buildBookingPlans,
   CLOSE_HOUR,
@@ -68,18 +67,11 @@ export async function GET(request: NextRequest) {
       overridesCol.find({ status: "maintenance" }).toArray(),
     ]);
 
-    const phonepe = getPhonePeConfig();
-
     return NextResponse.json({
       date,
       dbConnected: true,
       fees,
       plans: buildBookingPlans(fees),
-      phonepe: {
-        configured: phonepe.configured,
-        env: phonepe.env,
-        mode: phonepe.mode,
-      },
       maintenanceSeats: maintenanceDocs.map(serializeSeatOverride),
       bookings: docs.map(serializeBooking),
     });
@@ -192,7 +184,7 @@ export async function POST(request: NextRequest) {
       endHour = parsedStart + plan.durationHours;
     }
 
-    // Check overlapping active, checked-in, or unexpired pending_payment holds
+    // Check overlapping active or checked-in bookings on the same seat and date
     const existingForSeat = await collection
       .find(buildLiveSeatFilter(date, seatId))
       .toArray();
@@ -230,7 +222,6 @@ export async function POST(request: NextRequest) {
       price: plan.price,
       amountPaid: 0,
       feeStatus: "pending",
-      paymentProvider: "counter",
       notes: "",
       date,
       startHour,

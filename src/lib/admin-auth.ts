@@ -5,6 +5,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "crypto";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuditLogsCollection, getRateLimitCollection } from "./mongodb";
@@ -156,6 +157,7 @@ export function verifyAdminSessionToken(
 }
 
 export async function getAdminSession(): Promise<AdminSessionPayload | null> {
+  await io();
   const cookieStore = await cookies();
   const token = cookieStore.get(ADMIN_COOKIE_NAME)?.value;
   return verifyAdminSessionToken(token);

@@ -197,7 +197,6 @@ export async function POST(request: NextRequest) {
       price,
       amountPaid,
       feeStatus,
-      paymentProvider: "counter",
       notes,
       date,
       startHour,

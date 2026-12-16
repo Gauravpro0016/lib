@@ -6,16 +6,13 @@ import {
   getBookingsCollection,
   getLiveFeeSettings,
   getNotificationLogsCollection,
-  getPaymentsCollection,
   getSeatOverridesCollection,
   serializeAuditLog,
   serializeBooking,
   serializeNotificationLog,
-  serializePaymentTransaction,
   serializeSeatOverride,
 } from "@/lib/mongodb";
 import { getNotificationProviderStatus } from "@/lib/notifications";
-import { getPhonePeConfig } from "@/lib/phonepe";
 import { ALL_SEATS, buildBookingPlans, getTodayDateString } from "@/lib/seats";
 
 function isValidDateString(value: string): boolean {
@@ -35,26 +32,23 @@ export async function GET(request: NextRequest) {
       : getTodayDateString();
 
   try {
-    const [bookingsCol, fees, overridesCol, auditCol, paymentsCol, notifyCol] =
+    const [bookingsCol, fees, overridesCol, auditCol, notifyCol] =
       await Promise.all([
         getBookingsCollection(),
         getLiveFeeSettings(),
         getSeatOverridesCollection(),
         getAuditLogsCollection(),
-        getPaymentsCollection(),
         getNotificationLogsCollection(),
       ]);
 
-    const [bookingDocs, overrideDocs, auditDocs, paymentDocs, notifyDocs] =
+    const [bookingDocs, overrideDocs, auditDocs, notifyDocs] =
       await Promise.all([
         bookingsCol.find({ date }).sort({ createdAt: -1 }).toArray(),
         overridesCol.find({}).toArray(),
         auditCol.find({}).sort({ createdAt: -1 }).limit(30).toArray(),
-        paymentsCol.find({}).sort({ createdAt: -1 }).limit(50).toArray(),
         notifyCol.find({}).sort({ createdAt: -1 }).limit(30).toArray(),
       ]);
 
-    const phonepe = getPhonePeConfig();
     const notificationProvider = getNotificationProviderStatus();
 
     const bookings = bookingDocs.map(serializeBooking);
@@ -93,15 +87,8 @@ export async function GET(request: NextRequest) {
       username: auth.session.sub,
       fees,
       plans: buildBookingPlans(fees),
-      phonepe: {
-        configured: phonepe.configured,
-        env: phonepe.env,
-        mode: phonepe.mode,
-        webhookConfigured: phonepe.webhookConfigured,
-      },
       notificationProvider,
       notificationLogs: notifyDocs.map(serializeNotificationLog),
-      paymentTransactions: paymentDocs.map(serializePaymentTransaction),
       seatOverrides: maintenanceOverrides,
       bookings,
       auditLogs: auditDocs.map(serializeAuditLog),

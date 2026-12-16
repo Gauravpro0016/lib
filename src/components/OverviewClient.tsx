@@ -43,7 +43,6 @@ export function OverviewClient() {
   const [selectedSeatId, setSelectedSeatId] = useState<string>("1");
   const [hoveredSeatId, setHoveredSeatId] = useState<string | null>(null);
   const [plans, setPlans] = useState<Record<PlanId, BookingPlan>>(BOOKING_PLANS);
-  const [phonepeConfigured, setPhonepeConfigured] = useState<boolean>(false);
   const [maintenanceSeats, setMaintenanceSeats] = useState<SeatOverrideRecord[]>([]);
   const [bookings, setBookings] = useState<SeatBookingRecord[]>([]);
   const [dbError, setDbError] = useState<string | null>(null);
@@ -87,7 +86,6 @@ export function OverviewClient() {
       } else {
         setDbError(null);
         if (data.plans) setPlans(data.plans);
-        if (data.phonepe) setPhonepeConfigured(Boolean(data.phonepe.configured));
         setMaintenanceSeats(
           Array.isArray(data.maintenanceSeats) ? data.maintenanceSeats : []
         );
@@ -118,7 +116,6 @@ export function OverviewClient() {
         } else {
           setDbError(null);
           if (data.plans) setPlans(data.plans);
-          if (data.phonepe) setPhonepeConfigured(Boolean(data.phonepe.configured));
           setMaintenanceSeats(
             Array.isArray(data.maintenanceSeats) ? data.maintenanceSeats : []
           );
@@ -409,7 +406,6 @@ export function OverviewClient() {
                 planId={planId}
                 startHour={startHour}
                 plans={plans}
-                phonepeConfigured={phonepeConfigured}
                 bookings={bookings}
                 activeBookingBySeat={activeBookingBySeat}
                 maintenanceBySeat={maintenanceBySeat}
@@ -418,6 +414,7 @@ export function OverviewClient() {
                 onChangeDate={(newDate) => setDate(newDate)}
                 onChangePlan={(newPlan) => setPlanId(newPlan)}
                 onChangeStartHour={(hr) => setStartHour(hr)}
+                onSelectSeat={(seatId) => setSelectedSeatId(seatId)}
                 onBookingChanged={fetchBookings}
               />
             ) : (

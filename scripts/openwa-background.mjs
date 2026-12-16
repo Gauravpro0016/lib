@@ -1,0 +1,421 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import crypto from "node:crypto";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+function loadEnvLocal() {
+  const envPath = path.resolve(process.cwd(), ".env.local");
+  if (!fs.existsSync(envPath)) return;
+  const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim();
+    if (key && !(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
+function findBrowserExecutable() {
+  const explicit =
+    process.env.OPENWA_EXECUTABLE_PATH?.trim() ||
+    process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const candidates = [
+    path.join(
+      process.env.ProgramFiles || "C:\\Program Files",
+      "Google",
+      "Chrome",
+      "Application",
+      "chrome.exe"
+    ),
+    path.join(
+      process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)",
+      "Google",
+      "Chrome",
+      "Application",
+      "chrome.exe"
+    ),
+    path.join(
+      process.env.LOCALAPPDATA || "",
+      "Google",
+      "Chrome",
+      "Application",
+      "chrome.exe"
+    ),
+    path.join(
+      process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)",
+      "Microsoft",
+      "Edge",
+      "Application",
+      "msedge.exe"
+    ),
+    path.join(
+      process.env.ProgramFiles || "C:\\Program Files",
+      "Microsoft",
+      "Edge",
+      "Application",
+      "msedge.exe"
+    ),
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ];
+
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+loadEnvLocal();
+
+const sessionDir = path.resolve(
+  process.env.OPENWA_SESSION_DIR?.trim() ||
+    path.join(process.cwd(), ".openwa-session")
+);
+fs.mkdirSync(sessionDir, { recursive: true });
+const logFile = path.join(sessionDir, "openwa.log");
+const pidFile = path.join(sessionDir, "openwa.pid");
+
+function appendLog(level, message) {
+  try {
+    const line = `[${new Date().toISOString()}] [${level}] ${message}\n`;
+    fs.appendFileSync(logFile, line, "utf8");
+  } catch {
+    // Non-fatal logging error
+  }
+}
+
+const apiUrlRaw =
+  process.env.OPENWA_API_URL?.trim() || "http://127.0.0.1:8002";
+let parsedUrlPort = 8002;
+try {
+  const parsed = new URL(apiUrlRaw);
+  if (parsed.port) parsedUrlPort = Number(parsed.port) || 8002;
+} catch {
+  parsedUrlPort = 8002;
+}
+
+const port =
+  Number(process.env.OPENWA_PORT) ||
+  Number(process.env.PORT) ||
+  parsedUrlPort ||
+  8002;
+const host =
+  process.env.OPENWA_HOST?.trim() ||
+  process.env.HOST?.trim() ||
+  (process.env.RENDER || process.env.PORT ? "0.0.0.0" : "127.0.0.1");
+
+const apiKey = process.env.OPENWA_API_KEY?.trim() || "";
+const sessionId = process.env.OPENWA_SESSION_ID?.trim() || "vidya-library";
+const executablePath = findBrowserExecutable();
+
+let coreClient = null;
+let waClient = null;
+let latestQr = null;
+let clientStarted = false;
+let startupError = null;
+let statusMessage = "Starting browser engine...";
+
+function isAuthorized(req) {
+  if (!apiKey) return true;
+  const headerKey =
+    (typeof req.headers["x-api-key"] === "string" &&
+      req.headers["x-api-key"].trim()) ||
+    (typeof req.headers["api_key"] === "string" &&
+      req.headers["api_key"].trim()) ||
+    "";
+  const authHeader =
+    typeof req.headers.authorization === "string" &&
+    req.headers.authorization.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7).trim()
+      : "";
+  const candidate = headerKey || authHeader;
+  if (!candidate) return false;
+
+  const expectedHash = crypto.createHash("sha256").update(apiKey).digest();
+  const actualHash = crypto.createHash("sha256").update(candidate).digest();
+  return crypto.timingSafeEqual(expectedHash, actualHash);
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 65536) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8").trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error("Invalid JSON payload"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function getStatusSnapshot() {
+  const readiness = coreClient
+    ? coreClient.getReadiness()
+    : { status: statusMessage, exposureSafe: false };
+  const rawState = coreClient ? String(coreClient.getState()) : "INITIALIZING";
+  const ready = Boolean(
+    clientStarted && rawState === "READY" && readiness.exposureSafe
+  );
+  const connected = ready && !latestQr;
+
+  return {
+    status: "ok",
+    connected,
+    qr: latestQr,
+    startupError,
+    session: {
+      ready,
+      status: String(readiness.status || statusMessage || rawState),
+      state: rawState,
+    },
+  };
+}
+
+const server = http.createServer(async (req, res) => {
+  const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+  const pathname = reqUrl.pathname;
+
+  try {
+    if (req.method === "GET" && (pathname === "/" || pathname === "/health")) {
+      sendJson(res, 200, {
+        service: "vidya-library-openwa",
+        ...getStatusSnapshot(),
+      });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/qr") {
+      const snapshot = getStatusSnapshot();
+      if (snapshot.qr) {
+        sendJson(res, 200, { qr: snapshot.qr });
+      } else {
+        sendJson(res, 404, {
+          error: snapshot.connected
+            ? "Session already connected"
+            : "QR not ready yet",
+          connected: snapshot.connected,
+        });
+      }
+      return;
+    }
+
+    if (pathname === "/getHostNumber") {
+      if (!isAuthorized(req)) {
+        sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+      const snapshot = getStatusSnapshot();
+      if (!waClient || !snapshot.connected) {
+        sendJson(res, 503, { error: "WhatsApp session is not connected yet." });
+        return;
+      }
+      const hostNumber = await waClient.getHostNumber();
+      sendJson(res, 200, { response: hostNumber || null });
+      return;
+    }
+
+    if (req.method === "POST" && pathname === "/sendText") {
+      if (!isAuthorized(req)) {
+        sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const to = body?.args?.to ?? body?.to;
+      const content = body?.args?.content ?? body?.content;
+
+      if (
+        typeof to !== "string" ||
+        !to.trim() ||
+        typeof content !== "string" ||
+        !content.trim()
+      ) {
+        sendJson(res, 400, { error: "Missing valid 'to' or 'content' field." });
+        return;
+      }
+
+      const snapshot = getStatusSnapshot();
+      if (!waClient || !snapshot.connected) {
+        sendJson(res, 503, {
+          error:
+            startupError ||
+            "WhatsApp session is not paired yet. Open Admin Portal and scan the QR code.",
+        });
+        return;
+      }
+
+      const response = await waClient.sendText(to.trim(), content);
+      appendLog("send", `Dispatched WhatsApp message to ${to.trim()}`);
+      sendJson(res, 200, { success: true, response });
+      return;
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendLog("http-error", `${req.method} ${pathname}: ${msg}`);
+    sendJson(res, 500, { error: msg });
+  }
+});
+
+server.on("error", (err) => {
+  if (err && typeof err === "object" && "code" in err && err.code === "EADDRINUSE") {
+    appendLog(
+      "info",
+      `Port ${port} is already bound by an active OpenWA worker. Exiting duplicate spawner.`
+    );
+    process.exit(0);
+  }
+  appendLog("fatal", err instanceof Error ? err.stack || err.message : String(err));
+  process.exit(1);
+});
+
+server.listen(port, host, () => {
+  fs.writeFileSync(pidFile, String(process.pid), "utf8");
+  appendLog(
+    "boot",
+    `OpenWA HTTP API listening on ${host}:${port} (session=${sessionId}, browser=${
+      executablePath || "auto"
+    })`
+  );
+  void startOpenWaClient();
+});
+
+async function startOpenWaClient() {
+  try {
+    const { createClient } = require("@open-wa/core");
+    const { Client } = require("@open-wa/client");
+    const { PuppeteerDriver } = require("@open-wa/driver-puppeteer");
+
+    const linuxBrowserArgs =
+      process.platform === "linux"
+        ? [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+          ]
+        : [];
+
+    statusMessage = "Launching headless WhatsApp Web browser...";
+    coreClient = await createClient({
+      sessionId,
+      driver: new PuppeteerDriver(),
+      sessionDataPath: sessionDir,
+      userDataDir: path.join(sessionDir, `profile-${sessionId}`),
+      executablePath,
+      browserArgs: linuxBrowserArgs,
+      browser: executablePath ? { download: "never" } : undefined,
+      headless: true,
+      qrTimeoutMs: 0,
+      authTimeoutMs: 0,
+      killClientOnLogout: false,
+      blockCrashLogs: true,
+      logConsole: false,
+    });
+
+    coreClient.events.on("launch.auth.qr.generated", (event) => {
+      const qr = event?.details?.qr;
+      if (!qr) return;
+      latestQr = qr;
+      clientStarted = false;
+      statusMessage = "Waiting for WhatsApp QR scan";
+      appendLog("qr", "QR generated and exposed via /health and /qr");
+    });
+
+    coreClient.events.on("launch.auth.qr.scanned", () => {
+      latestQr = null;
+      statusMessage = "QR scanned, syncing WhatsApp session...";
+      appendLog("status", "QR code scanned");
+    });
+
+    coreClient.events.on("launch.auth.qr.expired", () => {
+      latestQr = null;
+      statusMessage = "QR expired, refreshing...";
+      appendLog("status", "QR code expired");
+    });
+
+    coreClient.events.on("launch.auth.linkCode.generated", () => {
+      appendLog("status", "Link code generated");
+    });
+
+    waClient = new Client({
+      client: coreClient,
+      transport: coreClient.getTransport(),
+    });
+
+    await waClient.start();
+    clientStarted = true;
+    latestQr = null;
+    startupError = null;
+    statusMessage = "Connected";
+    appendLog("ready", `WhatsApp session ready (state=${coreClient.getState()})`);
+  } catch (err) {
+    startupError = err instanceof Error ? err.message : String(err);
+    statusMessage = `Error: ${startupError}`;
+    appendLog("error", err instanceof Error ? err.stack || err.message : String(err));
+  }
+}
+
+let cleaningUp = false;
+async function cleanup() {
+  if (cleaningUp) return;
+  cleaningUp = true;
+  appendLog("shutdown", "Stopping background OpenWA worker...");
+  try {
+    if (waClient && typeof waClient.stop === "function") {
+      await waClient.stop("process-exit").catch(() => {});
+    } else if (coreClient && typeof coreClient.stop === "function") {
+      await coreClient.stop("process-exit").catch(() => {});
+    }
+  } catch {
+    // Ignore stop errors during shutdown
+  }
+  try {
+    server.close();
+    if (fs.existsSync(pidFile)) fs.unlinkSync(pidFile);
+  } catch {
+    // Ignore cleanup errors
+  }
+  process.exit(0);
+}
+
+process.on("SIGINT", () => {
+  void cleanup();
+});
+process.on("SIGTERM", () => {
+  void cleanup();
+});

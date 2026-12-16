@@ -1,20 +1,22 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   Clock,
-  ExternalLink,
+  Copy,
   ShieldCheck,
-  Smartphone,
   UserCheck,
   Wrench,
 } from "lucide-react";
 import {
+  ALL_SEATS,
   BOOKING_PLANS,
   BookingPlan,
   CLOSE_HOUR,
+  doTimingsOverlap,
   formatTimingRange,
   getTodayDateString,
   normalizeCustomerPhone,
@@ -32,7 +34,6 @@ interface SeatBookingPanelProps {
   planId: PlanId;
   startHour: number;
   plans?: Record<PlanId, BookingPlan>;
-  phonepeConfigured?: boolean;
   bookings: SeatBookingRecord[];
   activeBookingBySeat: Map<string, SeatBookingRecord>;
   maintenanceBySeat?: Map<string, SeatOverrideRecord>;
@@ -40,6 +41,7 @@ interface SeatBookingPanelProps {
   onChangeDate?: (date: string) => void;
   onChangePlan?: (planId: PlanId) => void;
   onChangeStartHour?: (hour: number) => void;
+  onSelectSeat?: (seatId: string) => void;
   showControls?: boolean;
   onBookingChanged: (activeDate: string) => Promise<void>;
 }
@@ -50,7 +52,6 @@ export function SeatBookingPanel({
   planId,
   startHour,
   plans = BOOKING_PLANS,
-  phonepeConfigured = false,
   bookings,
   activeBookingBySeat,
   maintenanceBySeat,
@@ -58,13 +59,13 @@ export function SeatBookingPanel({
   onChangeDate,
   onChangePlan,
   onChangeStartHour,
+  onSelectSeat,
   showControls = false,
   onBookingChanged,
 }: SeatBookingPanelProps) {
   const [studentName, setStudentName] = useState("");
   const [phone, setPhone] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [payingPhonePe, setPayingPhonePe] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -74,7 +75,6 @@ export function SeatBookingPanel({
     phone: string;
     smsStatus: string;
     message: string;
-    whatsappUrl: string | null;
   } | null>(null);
 
   const activeStartHour = planId === "full-day" ? OPEN_HOUR : startHour;
@@ -85,9 +85,48 @@ export function SeatBookingPanel({
   const selectedSeatConflict = activeBookingBySeat.get(selectedSeatId) ?? null;
   const selectedSeatMaintenance = maintenanceBySeat?.get(selectedSeatId) ?? null;
   const selectedSeatMeta = SEAT_MAP.get(selectedSeatId);
-  const selectedSeatBookings = bookings.filter(
-    (b) => b.seatId === selectedSeatId
+  const selectedSeatBookings = useMemo(
+    () => bookings.filter((b) => b.seatId === selectedSeatId),
+    [bookings, selectedSeatId]
   );
+
+  // Free 6-hour shifts still open on the user's clicked seat today
+  const freeShiftsOnSameSeat = useMemo(() => {
+    if (selectedSeatMaintenance) return [];
+    return SIX_HOUR_START_HOURS.filter(
+      (hr) =>
+        !selectedSeatBookings.some((b) =>
+          doTimingsOverlap(hr, hr + 6, b.startHour, b.endHour)
+        )
+    );
+  }, [selectedSeatBookings, selectedSeatMaintenance]);
+
+  // Closest free seats nearby (prioritizing same wing & adjacent seat numbers)
+  const nearbyFreeSeats = useMemo(() => {
+    const selectedNum = selectedSeatMeta?.seatNumber ?? 1;
+    const selectedWing = selectedSeatMeta?.wing ?? "right";
+    return ALL_SEATS.filter(
+      (s) =>
+        s.id !== selectedSeatId &&
+        !activeBookingBySeat.has(s.id) &&
+        !maintenanceBySeat?.has(s.id)
+    )
+      .sort((a, b) => {
+        const aSameWing = a.wing === selectedWing ? 0 : 1;
+        const bSameWing = b.wing === selectedWing ? 0 : 1;
+        if (aSameWing !== bSameWing) return aSameWing - bSameWing;
+        return (
+          Math.abs(a.seatNumber - selectedNum) -
+          Math.abs(b.seatNumber - selectedNum)
+        );
+      })
+      .slice(0, 4);
+  }, [
+    selectedSeatId,
+    selectedSeatMeta,
+    activeBookingBySeat,
+    maintenanceBySeat,
+  ]);
 
   const handleBookSeat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,7 +181,6 @@ export function SeatBookingPanel({
             message:
               data.notification?.message ||
               `Reg No: ${data.booking.registrationNumber} confirmed for Seat ${selectedSeatId}.`,
-            whatsappUrl: data.notification?.whatsappUrl ?? null,
           });
         }
         setStudentName("");
@@ -156,65 +194,6 @@ export function SeatBookingPanel({
       });
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handlePhonePePay = async () => {
-    setFeedback(null);
-    setLastReceipt(null);
-    if (studentName.trim().length < 2) {
-      setFeedback({
-        type: "error",
-        message: "Enter student name (at least 2 characters) before paying.",
-      });
-      return;
-    }
-
-    const parsedPhone = normalizeCustomerPhone(phone);
-    if (!parsedPhone.valid) {
-      setFeedback({
-        type: "error",
-        message:
-          "Enter a valid 10-digit customer mobile number for registration & payment confirmation.",
-      });
-      return;
-    }
-
-    setPayingPhonePe(true);
-    const activeDate = date || getTodayDateString();
-    try {
-      const res = await fetch("/api/payments/phonepe/initiate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          seatId: selectedSeatId,
-          studentName,
-          phone: parsedPhone.e164,
-          planId,
-          startHour: activeStartHour,
-          date: activeDate,
-        }),
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.redirectUrl) {
-        setFeedback({
-          type: "error",
-          message:
-            data.error ||
-            "Could not start PhonePe checkout. Verify credentials in .env.local.",
-        });
-        setPayingPhonePe(false);
-        return;
-      }
-
-      window.location.href = data.redirectUrl;
-    } catch {
-      setFeedback({
-        type: "error",
-        message: "Network error connecting to PhonePe checkout.",
-      });
-      setPayingPhonePe(false);
     }
   };
 
@@ -324,9 +303,7 @@ export function SeatBookingPanel({
               : selectedSeatConflict
                 ? selectedSeatConflict.seatStatus === "checked-in"
                   ? "Checked-In"
-                  : selectedSeatConflict.seatStatus === "pending_payment"
-                    ? "Payment Hold"
-                    : "Booked"
+                  : "Booked"
                 : "Available"}
           </span>
         </div>
@@ -397,9 +374,51 @@ export function SeatBookingPanel({
               </span>
             </div>
           </div>
-          <p className="text-xs text-[#6d6554]">
-            Click any free seat in 3D or switch timing slot to book.
-          </p>
+
+          {/* Instant Alternative Options so user can still book smoothly */}
+          {freeShiftsOnSameSeat.length > 0 && onChangeStartHour && (
+            <div className="rounded-[14px] border border-[#0e7a51]/25 bg-[#e9f0e6]/55 p-3.5">
+              <p className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.1em] text-[#0e7a51]">
+                Still Want Seat {selectedSeatId}? Free 6h Shifts Today:
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {freeShiftsOnSameSeat.slice(0, 4).map((hr) => (
+                  <button
+                    key={hr}
+                    type="button"
+                    onClick={() => {
+                      onChangePlan?.("6-hour");
+                      onChangeStartHour(hr);
+                    }}
+                    className="font-mono-code cursor-pointer rounded-full border border-[#0e7a51]/30 bg-[#fffdf7] px-2.5 py-1 text-[10px] font-semibold text-[#15130e] transition-colors hover:bg-[#15130e] hover:text-[#f6f1e7]"
+                  >
+                    {formatTimingRange(hr, hr + 6).replace(/:00/g, "")}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {nearbyFreeSeats.length > 0 && onSelectSeat && (
+            <div className="rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-3.5">
+              <p className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6d6554]">
+                Available Nearby Seats ({activeTimingLabel.replace(/:00/g, "")})
+              </p>
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                {nearbyFreeSeats.map((seat) => (
+                  <button
+                    key={seat.id}
+                    type="button"
+                    onClick={() => onSelectSeat(seat.id)}
+                    className="font-display inline-flex cursor-pointer items-center justify-between rounded-xl border border-[#d9d4c8] bg-[#fffdf7] px-3 py-2 text-xs font-semibold text-[#15130e] transition-all hover:border-[#15130e] hover:bg-[#15130e] hover:text-[#f6f1e7]"
+                  >
+                    <span>Seat {seat.id}</span>
+                    <ArrowRight className="h-3 w-3 opacity-70" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <form onSubmit={handleBookSeat} className="space-y-3.5">
@@ -461,37 +480,15 @@ export function SeatBookingPanel({
             </div>
           </div>
 
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={handlePhonePePay}
-              disabled={submitting || payingPhonePe || Boolean(dbError)}
-              className="btn-neon-horizon font-display inline-flex w-full cursor-pointer items-center justify-center gap-2 px-5 py-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Smartphone className="h-4 w-4 text-[#8fd3b0]" />
-              <span>
-                {payingPhonePe
-                  ? "Redirecting to PhonePe…"
-                  : `Pay ₹${activePlan.price} via PhonePe (Auto-Verify)`}
-              </span>
-            </button>
-
-            <button
-              type="submit"
-              disabled={submitting || payingPhonePe || Boolean(dbError)}
-              className="btn-glass-solarium font-display w-full cursor-pointer px-5 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {submitting
-                ? "Saving to MongoDB…"
-                : `Reserve Seat ${selectedSeatId} & Pay at Counter`}
-            </button>
-
-            {!phonepeConfigured && (
-              <p className="font-mono-code text-center text-[10px] text-[#8a8170]">
-                PhonePe API keys can be added in .env.local to enable instant UPI checkout.
-              </p>
-            )}
-          </div>
+          <button
+            type="submit"
+            disabled={submitting || Boolean(dbError)}
+            className="btn-neon-horizon font-display w-full cursor-pointer px-5 py-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {submitting
+              ? "Saving Registration…"
+              : `Book Seat ${selectedSeatId} • ₹${activePlan.price}`}
+          </button>
         </form>
       )}
 
@@ -525,20 +522,19 @@ export function SeatBookingPanel({
           </div>
           <p className="text-[11px] leading-relaxed text-[#6d6554]">
             {lastReceipt.smsStatus === "sent"
-              ? `SMS confirmation sent to ${lastReceipt.phone}.`
-              : `Confirmation prepared for ${lastReceipt.phone}.`}
+              ? `OpenWA WhatsApp confirmation sent to ${lastReceipt.phone}.`
+              : `Registered for ${lastReceipt.phone}. Keep your Registration Number for desk verification.`}
           </p>
-          {lastReceipt.whatsappUrl && (
-            <a
-              href={lastReceipt.whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-display inline-flex items-center gap-1.5 font-semibold text-[#0e7a51] underline underline-offset-4"
-            >
-              <span>Send Receipt on WhatsApp</span>
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(lastReceipt.message);
+            }}
+            className="font-display inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[#0e7a51] underline underline-offset-4"
+          >
+            <Copy className="h-3 w-3" />
+            <span>Copy Registration Receipt</span>
+          </button>
         </div>
       )}
 

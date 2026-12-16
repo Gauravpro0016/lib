@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -8,18 +9,18 @@ import {
   Banknote,
   CheckCircle2,
   ClipboardList,
-  ExternalLink,
+  Copy,
   Eye,
   EyeOff,
   Lock,
   LogOut,
   MessageSquare,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
-  Smartphone,
   UserCheck,
   Wrench,
 } from "lucide-react";
@@ -33,9 +34,9 @@ import {
   FeeStatus,
   formatTimingRange,
   getTodayDateString,
+  NotificationEventType,
   NotificationLogRecord,
   OPEN_HOUR,
-  PaymentTransactionRecord,
   PlanId,
   SEAT_MAP,
   SeatBookingRecord,
@@ -82,8 +83,6 @@ function seatStatusBadgeStyle(status: BookingSeatStatus): string {
   switch (status) {
     case "checked-in":
       return "border-[#15130e] bg-[#15130e] text-[#f6f1e7]";
-    case "pending_payment":
-      return "border-[#b7791f]/40 bg-[#fef3c7] text-[#92400e]";
     case "cancelled":
       return "border-[#d9d4c8] bg-[#ece6da] text-[#8a8170]";
     case "active":
@@ -112,8 +111,8 @@ export function AdminPortalClient({
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Dashboard state
-  const [date, setDate] = useState<string>(() => getTodayDateString());
+  // Dashboard state (initialized post-mount to keep prerendering deterministic)
+  const [date, setDate] = useState<string>("");
   const [activeTab, setActiveTab] = useState<AdminTab>("seats");
   const [selectedSeatId, setSelectedSeatId] = useState<string>("1");
   const [loading, setLoading] = useState<boolean>(false);
@@ -128,20 +127,6 @@ export function AdminPortalClient({
     updatedAt: "",
   });
   const [plans, setPlans] = useState<Record<PlanId, BookingPlan> | null>(null);
-  const [phonepeInfo, setPhonepeInfo] = useState<{
-    configured: boolean;
-    env: "sandbox" | "production";
-    mode: "v2" | "v1";
-    webhookConfigured: boolean;
-  }>({
-    configured: false,
-    env: "sandbox",
-    mode: "v2",
-    webhookConfigured: false,
-  });
-  const [paymentTransactions, setPaymentTransactions] = useState<
-    PaymentTransactionRecord[]
-  >([]);
   const [notificationLogs, setNotificationLogs] = useState<
     NotificationLogRecord[]
   >([]);
@@ -149,13 +134,37 @@ export function AdminPortalClient({
     configured: boolean;
     activeProvider: string;
   }>({ configured: false, activeProvider: "none" });
-  const [dispatchActionUrl, setDispatchActionUrl] = useState<string | null>(
+  const [dispatchPreviewText, setDispatchPreviewText] = useState<string | null>(
     null
   );
-  const [verifyingOrderId, setVerifyingOrderId] = useState<string | null>(null);
+  const [bulkReminders, setBulkReminders] = useState<
+    Array<{
+      bookingId: string;
+      registrationNumber: string;
+      seatId: string;
+      studentName: string;
+      phone: string;
+      balance: number;
+      status: string;
+      message: string;
+    }>
+  >([]);
+  const [preparingBulkReminders, setPreparingBulkReminders] = useState(false);
   const [notifyingBookingId, setNotifyingBookingId] = useState<string | null>(
     null
   );
+  const [openwaStatus, setOpenwaStatus] = useState<{
+    configured: boolean;
+    apiUrl: string;
+    sessionId: string;
+    reachable: boolean;
+    connected: boolean;
+    state: string;
+    qrCode?: string | null;
+    hostNumber?: string | null;
+    error?: string | null;
+  } | null>(null);
+  const [openwaLoading, setOpenwaLoading] = useState(false);
   const [bookings, setBookings] = useState<SeatBookingRecord[]>([]);
   const [seatOverrides, setSeatOverrides] = useState<SeatOverrideRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditRecord[]>([]);
@@ -226,13 +235,6 @@ export function AdminPortalClient({
     (data: {
       fees: FeeSettingsRecord;
       plans: Record<PlanId, BookingPlan>;
-      phonepe?: {
-        configured: boolean;
-        env: "sandbox" | "production";
-        mode: "v2" | "v1";
-        webhookConfigured: boolean;
-      };
-      paymentTransactions?: PaymentTransactionRecord[];
       notificationLogs?: NotificationLogRecord[];
       notificationProvider?: { configured: boolean; activeProvider: string };
       bookings: SeatBookingRecord[];
@@ -244,15 +246,11 @@ export function AdminPortalClient({
       setFee6hInput(String(data.fees.sixHourFee));
       setFeeFullInput(String(data.fees.fullDayFee));
       setPlans(data.plans);
-      if (data.phonepe) setPhonepeInfo(data.phonepe);
       if (data.notificationProvider) {
         setNotificationProvider(data.notificationProvider);
       }
       setNotificationLogs(
         Array.isArray(data.notificationLogs) ? data.notificationLogs : []
-      );
-      setPaymentTransactions(
-        Array.isArray(data.paymentTransactions) ? data.paymentTransactions : []
       );
       setBookings(Array.isArray(data.bookings) ? data.bookings : []);
       setSeatOverrides(
@@ -265,12 +263,13 @@ export function AdminPortalClient({
   );
 
   const loadDashboard = useCallback(
-    async (targetDate: string) => {
+    async (targetDate?: string) => {
       if (!authenticated) return;
+      const activeDate = targetDate || date || getTodayDateString();
       setLoading(true);
       try {
         const res = await fetch(
-          `/api/admin/dashboard?date=${encodeURIComponent(targetDate)}`,
+          `/api/admin/dashboard?date=${encodeURIComponent(activeDate)}`,
           { cache: "no-store" }
         );
         if (res.status === 401) {
@@ -284,6 +283,7 @@ export function AdminPortalClient({
           showToast("error", data.error || "Failed to load admin data.");
           return;
         }
+        if (!date) setDate(activeDate);
         applyDashboardPayload(data);
       } catch {
         showToast("error", "Network error loading admin dashboard.");
@@ -291,18 +291,20 @@ export function AdminPortalClient({
         setLoading(false);
       }
     },
-    [applyDashboardPayload, authenticated, showToast]
+    [applyDashboardPayload, authenticated, date, showToast]
   );
 
   useEffect(() => {
     if (!authenticated) return;
     let cancelled = false;
+    const targetDate = date || getTodayDateString();
 
-    fetch(`/api/admin/dashboard?date=${encodeURIComponent(date)}`, {
+    fetch(`/api/admin/dashboard?date=${encodeURIComponent(targetDate)}`, {
       cache: "no-store",
     })
       .then(async (res) => {
         if (cancelled) return;
+        if (!date) setDate(targetDate);
         if (res.status === 401) {
           setAuthenticated(false);
           setAdminUsername(null);
@@ -330,6 +332,33 @@ export function AdminPortalClient({
       cancelled = true;
     };
   }, [applyDashboardPayload, authenticated, date, showToast]);
+
+  // Keep OpenWA background worker status & QR code live in the Fee Reminders tab
+  useEffect(() => {
+    if (!authenticated || activeTab !== "fees") return;
+    let cancelled = false;
+
+    const poll = async () => {
+      try {
+        const res = await fetch("/api/admin/openwa", { cache: "no-store" });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!cancelled) setOpenwaStatus(data);
+      } catch {
+        // Silent poll failure
+      }
+    };
+
+    void poll();
+    const timer = setInterval(() => {
+      void poll();
+    }, 4500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeTab, authenticated]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -395,25 +424,57 @@ export function AdminPortalClient({
     }
   };
 
-  const handleVerifyPhonePeOrder = async (merchantOrderId: string) => {
-    setVerifyingOrderId(merchantOrderId);
+  const handlePrepareBulkReminders = async () => {
+    const activeDate = date || getTodayDateString();
+    setPreparingBulkReminders(true);
     try {
-      const res = await fetch("/api/admin/payments/verify", {
+      const res = await fetch("/api/admin/fees/remind", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ merchantOrderId }),
+        body: JSON.stringify({ date: activeDate }),
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast("error", data.error || "PhonePe verification failed.");
+        showToast("error", data.error || "Could not send fee reminders.");
         return;
       }
-      showToast("success", data.message || "PhonePe status verified.");
-      await loadDashboard(date);
+      setBulkReminders(Array.isArray(data.reminders) ? data.reminders : []);
+      showToast(
+        data.autoSent > 0 || data.count === 0 ? "success" : "error",
+        data.message || "Fee reminders processed."
+      );
+      await loadDashboard(activeDate);
     } catch {
-      showToast("error", "Network error verifying PhonePe payment.");
+      showToast("error", "Network error sending OpenWA fee reminders.");
     } finally {
-      setVerifyingOrderId(null);
+      setPreparingBulkReminders(false);
+    }
+  };
+
+  const handleCheckOpenWa = async (initSession = false) => {
+    setOpenwaLoading(true);
+    try {
+      const res = await fetch("/api/admin/openwa", {
+        method: initSession ? "POST" : "GET",
+        cache: "no-store",
+      });
+      const data = await res.json();
+      setOpenwaStatus(data);
+      if (data.connected) {
+        showToast(
+          "success",
+          `OpenWA connected${data.hostNumber ? ` (${data.hostNumber})` : ""}.`
+        );
+      } else if (!data.reachable) {
+        showToast(
+          "error",
+          data.error || "OpenWA server not running at OPENWA_API_URL."
+        );
+      }
+    } catch {
+      showToast("error", "Could not reach /api/admin/openwa.");
+    } finally {
+      setOpenwaLoading(false);
     }
   };
 
@@ -470,7 +531,7 @@ export function AdminPortalClient({
         return;
       }
       showToast("success", successMsg || data.message || "Booking updated.");
-      setDispatchActionUrl(data.notification?.whatsappUrl ?? null);
+      setDispatchPreviewText(data.notification?.message ?? null);
       setEditingBookingId(null);
       await loadDashboard(date);
     } catch {
@@ -480,7 +541,10 @@ export function AdminPortalClient({
     }
   };
 
-  const handleResendNotification = async (bookingId: string) => {
+  const handleResendNotification = async (
+    bookingId: string,
+    eventType?: NotificationEventType
+  ) => {
     setNotifyingBookingId(bookingId);
     try {
       const res = await fetch(
@@ -488,7 +552,7 @@ export function AdminPortalClient({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
+          body: JSON.stringify(eventType ? { eventType } : {}),
         }
       );
       const data = await res.json();
@@ -496,11 +560,14 @@ export function AdminPortalClient({
         showToast("error", data.error || "Could not send notification.");
         return;
       }
-      setDispatchActionUrl(data.notification?.whatsappUrl ?? null);
-      showToast("success", data.message || "Notification dispatched.");
+      setDispatchPreviewText(data.notification?.message ?? null);
+      showToast(
+        data.notification?.status === "sent" ? "success" : "error",
+        data.message || "OpenWA dispatch processed."
+      );
       await loadDashboard(date);
     } catch {
-      showToast("error", "Network error sending registration notification.");
+      showToast("error", "Network error sending OpenWA WhatsApp message.");
     } finally {
       setNotifyingBookingId(null);
     }
@@ -508,6 +575,7 @@ export function AdminPortalClient({
 
   const handleAdminAssignSeat = async (e: React.FormEvent) => {
     e.preventDefault();
+    const activeDate = date || getTodayDateString();
     setAssignSubmitting(true);
     try {
       const res = await fetch("/api/admin/bookings", {
@@ -519,7 +587,7 @@ export function AdminPortalClient({
           phone: assignPhone,
           planId: assignPlan,
           startHour: assignPlan === "6-hour" ? assignStartHour : OPEN_HOUR,
-          date,
+          date: activeDate,
           seatStatus: assignSeatStatus,
           feeStatus: assignFeeStatus,
           customPrice:
@@ -543,7 +611,7 @@ export function AdminPortalClient({
       setAssignCustomPrice("");
       setAssignAmountPaid("");
       setAssignNotes("");
-      setDispatchActionUrl(data.notification?.whatsappUrl ?? null);
+      setDispatchPreviewText(data.notification?.message ?? null);
       showToast("success", data.message || `Assigned Seat ${selectedSeatId}.`);
       await loadDashboard(date);
     } catch {
@@ -942,22 +1010,23 @@ export function AdminPortalClient({
               <span>{toast.message}</span>
             </div>
             <div className="flex items-center gap-3">
-              {dispatchActionUrl && (
-                <a
-                  href={dispatchActionUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-display inline-flex items-center gap-1 underline"
+              {dispatchPreviewText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(dispatchPreviewText);
+                  }}
+                  className="font-display inline-flex cursor-pointer items-center gap-1 underline"
                 >
-                  <span>Send on WhatsApp</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+                  <Copy className="h-3 w-3" />
+                  <span>Copy Message</span>
+                </button>
               )}
               <button
                 type="button"
                 onClick={() => {
                   setToast(null);
-                  setDispatchActionUrl(null);
+                  setDispatchPreviewText(null);
                 }}
                 className="font-mono-code cursor-pointer text-[11px] underline"
               >
@@ -1298,14 +1367,25 @@ export function AdminPortalClient({
                             <button
                               type="button"
                               disabled={notifyingBookingId === b.id || !b.phone}
-                              onClick={() => handleResendNotification(b.id)}
+                              onClick={() =>
+                                handleResendNotification(
+                                  b.id,
+                                  b.feeStatus === "pending" ||
+                                    b.feeStatus === "partial"
+                                    ? "fee_reminder"
+                                    : undefined
+                                )
+                              }
                               className="font-display inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0e7a51]/30 bg-[#e9f0e6] px-2.5 py-1 text-[11px] font-semibold text-[#0e7a51] disabled:opacity-40"
                             >
                               <MessageSquare className="h-3 w-3" />
                               <span>
                                 {notifyingBookingId === b.id
                                   ? "Sending…"
-                                  : "Send SMS / Receipt"}
+                                  : b.feeStatus === "pending" ||
+                                      b.feeStatus === "partial"
+                                    ? "Send Fee Reminder"
+                                    : "Send Receipt SMS"}
                               </span>
                             </button>
 
@@ -1774,6 +1854,28 @@ export function AdminPortalClient({
                           </td>
                           <td className="py-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
+                              {(b.feeStatus === "pending" ||
+                                b.feeStatus === "partial") &&
+                                b.phone && (
+                                  <button
+                                    type="button"
+                                    disabled={notifyingBookingId === b.id}
+                                    onClick={() =>
+                                      handleResendNotification(
+                                        b.id,
+                                        "fee_reminder"
+                                      )
+                                    }
+                                    className="font-display inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#0e7a51]/30 bg-[#e9f0e6] px-2.5 py-1 text-[11px] font-semibold text-[#0e7a51]"
+                                  >
+                                    <MessageSquare className="h-3 w-3" />
+                                    <span>
+                                      {notifyingBookingId === b.id
+                                        ? "Sending…"
+                                        : "Send Reminder"}
+                                    </span>
+                                  </button>
+                                )}
                               {b.feeStatus !== "paid" && (
                                 <button
                                   type="button"
@@ -1825,136 +1927,170 @@ export function AdminPortalClient({
               )}
             </div>
 
-            {/* PhonePe Gateway & Auto-Verification Transactions */}
+            {/* OpenWA WhatsApp Engine & Fee Reminders */}
             <div className="glass-pod rounded-[20px] p-6 lg:col-span-12">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#e5dec8] pb-4">
                 <div>
                   <h2 className="font-display inline-flex items-center gap-2 text-lg font-semibold text-[#15130e]">
-                    <Smartphone className="h-4 w-4 text-[#0e7a51]" />
-                    PhonePe Gateway & Auto-Verification Log
+                    <MessageSquare className="h-4 w-4 text-[#0e7a51]" />
+                    OpenWA WhatsApp Fee Reminders ({date})
                   </h2>
                   <p className="mt-0.5 text-xs text-[#6d6554]">
-                    Automatic S2S webhooks + Status API verification. Webhook URL:{" "}
-                    <code className="font-mono-code rounded bg-[#f6f1e7] px-1.5 py-0.5 text-[#15130e]">
-                      /api/payments/phonepe/webhook
-                    </code>
+                    {notificationProvider.configured
+                      ? "Powered by OpenWA (built-in locally or hosted on SnapDeploy/Render). Scan the QR once to send WhatsApp confirmations & reminders directly."
+                      : "Set OPENWA_API_URL in .env.local (local) or Vercel Environment Variables (SnapDeploy/Render URL)."}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`font-mono-code rounded-full border px-3 py-1 text-[10px] font-semibold uppercase ${
-                      phonepeInfo.configured
-                        ? "border-[#0e7a51]/25 bg-[#e9f0e6] text-[#0e7a51]"
-                        : "border-[#b7791f]/30 bg-[#fef3c7] text-[#92400e]"
-                    }`}
+                  <button
+                    type="button"
+                    disabled={openwaLoading}
+                    onClick={() => handleCheckOpenWa(true)}
+                    className="btn-glass-solarium font-display inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold disabled:opacity-50"
                   >
-                    {phonepeInfo.configured
-                      ? `PhonePe ${phonepeInfo.mode.toUpperCase()} (${phonepeInfo.env})`
-                      : "Keys Needed in .env.local"}
-                  </span>
-                  <span
-                    className={`font-mono-code rounded-full border px-3 py-1 text-[10px] font-semibold uppercase ${
-                      phonepeInfo.webhookConfigured
-                        ? "border-[#0e7a51]/25 bg-[#e9f0e6] text-[#0e7a51]"
-                        : "border-[#d9d4c8] bg-[#eae5dd] text-[#6d6554]"
-                    }`}
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>
+                      {openwaLoading
+                        ? "Checking OpenWA…"
+                        : "Connect / QR Status"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={preparingBulkReminders}
+                    onClick={handlePrepareBulkReminders}
+                    className="btn-neon-horizon font-display inline-flex cursor-pointer items-center gap-2 px-4 py-2.5 text-xs font-semibold disabled:opacity-50"
                   >
-                    {phonepeInfo.webhookConfigured
-                      ? "Webhook Auth Ready"
-                      : "Webhook Auth Unset"}
-                  </span>
+                    <MessageSquare className="h-3.5 w-3.5 text-[#8fd3b0]" />
+                    <span>
+                      {preparingBulkReminders
+                        ? "Sending via OpenWA…"
+                        : `Send All Due (${stats.pendingCount})`}
+                    </span>
+                  </button>
                 </div>
               </div>
 
-              {paymentTransactions.length === 0 ? (
-                <div className="rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-6 text-center text-xs text-[#6d6554]">
-                  No PhonePe transactions recorded yet. Once students initiate
-                  checkout from `/seats`, orders and automatic verification
-                  statuses appear here.
+              {openwaStatus && (
+                <div className="mb-4 flex flex-col items-start justify-between gap-4 rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-4 sm:flex-row sm:items-center">
+                  <div className="space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-code font-bold text-[#15130e]">
+                        OpenWA Session: {openwaStatus.sessionId}
+                      </span>
+                      <span
+                        className={`font-mono-code rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                          openwaStatus.connected
+                            ? "bg-[#e9f0e6] text-[#0e7a51]"
+                            : openwaStatus.reachable
+                              ? "bg-[#fef3c7] text-[#92400e]"
+                              : "bg-[#fde8e8] text-[#9b1c1c]"
+                        }`}
+                      >
+                        {openwaStatus.connected
+                          ? `Connected${
+                              openwaStatus.hostNumber
+                                ? ` (${openwaStatus.hostNumber})`
+                                : ""
+                            }`
+                          : openwaStatus.reachable
+                            ? `State: ${openwaStatus.state}`
+                            : "Server Not Running"}
+                      </span>
+                    </div>
+                    <p className="font-mono-code text-[11px] text-[#6d6554]">
+                      Endpoint: {openwaStatus.apiUrl || "Not set"}
+                    </p>
+                    {openwaStatus.error && (
+                      <p className="text-[11px] text-[#9b1c1c]">
+                        {openwaStatus.error}
+                      </p>
+                    )}
+                    {!openwaStatus.reachable && (
+                      <p className="font-mono-code text-[10px] text-[#6d6554]">
+                        Click <strong>Connect / QR Status</strong> above to wake
+                        or check your OpenWA service.
+                      </p>
+                    )}
+                  </div>
+
+                  {openwaStatus.qrCode && !openwaStatus.connected && (
+                    <div className="flex flex-col items-center rounded-xl border border-[#d9d4c8] bg-white p-2.5">
+                      <Image
+                        src={openwaStatus.qrCode}
+                        alt="OpenWA WhatsApp QR Code"
+                        width={160}
+                        height={160}
+                        unoptimized
+                        className="h-40 w-40 object-contain"
+                      />
+                      <span className="font-mono-code mt-1.5 text-[10px] text-[#6d6554]">
+                        Scan in WhatsApp Linked Devices
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {bulkReminders.length === 0 ? (
+                <div className="rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-5 text-xs text-[#6d6554]">
+                  Click <strong>Send Reminder</strong> next to any due student
+                  above, or click <strong>Send All Due</strong> to dispatch
+                  automatic WhatsApp fee reminders via OpenWA for {date}.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[740px] border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[#e5dec8] text-[10px] uppercase tracking-[0.1em] text-[#8a8170]">
-                        <th className="font-mono-code py-2.5 pr-3">Order ID</th>
-                        <th className="font-mono-code py-2.5 pr-3">Seat / Student</th>
-                        <th className="font-mono-code py-2.5 pr-3">Amount</th>
-                        <th className="font-mono-code py-2.5 pr-3">Gateway State</th>
-                        <th className="font-mono-code py-2.5 pr-3">Auto-Verify</th>
-                        <th className="font-mono-code py-2.5 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#e5dec8]">
-                      {paymentTransactions.map((tx) => (
-                        <tr key={tx.id} className="hover:bg-[#f6f1e7]/65">
-                          <td className="font-mono-code py-3 pr-3 text-[11px] font-semibold text-[#15130e]">
-                            <div>{tx.merchantOrderId}</div>
-                            {tx.gatewayTransactionId && (
-                              <div className="text-[10px] font-normal text-[#6d6554]">
-                                Ref: {tx.gatewayTransactionId}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-3 pr-3">
-                            <div className="font-semibold text-[#15130e]">
-                              Seat {tx.seatId} • {tx.studentName}
-                            </div>
-                            <div className="text-[11px] text-[#6d6554]">
-                              {tx.date} • {tx.timingLabel}
-                            </div>
-                          </td>
-                          <td className="font-mono-code py-3 pr-3 font-semibold text-[#15130e]">
-                            ₹{tx.amountRupees}
-                          </td>
-                          <td className="py-3 pr-3">
-                            <span
-                              className={`font-mono-code rounded-full border px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
-                                tx.status === "COMPLETED"
-                                  ? "border-[#0e7a51]/25 bg-[#e9f0e6] text-[#0e7a51]"
-                                  : tx.status === "PENDING"
-                                    ? "border-[#b7791f]/30 bg-[#fef3c7] text-[#92400e]"
-                                    : "border-[#b3261e]/25 bg-[#fde8e8] text-[#9b1c1c]"
-                              }`}
-                            >
-                              {tx.status}
-                            </span>
-                          </td>
-                          <td className="font-mono-code py-3 pr-3 text-[11px] text-[#6d6554]">
-                            {tx.verifiedBy
-                              ? `${tx.verifiedBy}${
-                                  tx.paymentMode ? ` (${tx.paymentMode})` : ""
-                                }`
-                              : "Awaiting callback"}
-                          </td>
-                          <td className="py-3 text-right">
-                            {tx.status !== "COMPLETED" ? (
-                              <button
-                                type="button"
-                                disabled={
-                                  verifyingOrderId === tx.merchantOrderId ||
-                                  !phonepeInfo.configured
-                                }
-                                onClick={() =>
-                                  handleVerifyPhonePeOrder(tx.merchantOrderId)
-                                }
-                                className="font-display cursor-pointer rounded-full bg-[#15130e] px-3 py-1 text-[11px] font-semibold text-[#f6f1e7] disabled:opacity-40"
-                              >
-                                {verifyingOrderId === tx.merchantOrderId
-                                  ? "Checking…"
-                                  : "Verify with PhonePe"}
-                              </button>
-                            ) : (
-                              <span className="font-mono-code text-[10px] font-semibold text-[#0e7a51]">
-                                Verified
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {bulkReminders.map((r) => (
+                    <div
+                      key={r.bookingId}
+                      className="flex flex-col justify-between gap-3 rounded-[14px] border border-[#e5dec8] bg-[#f6f1e7] p-4 text-xs"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-code font-bold text-[#15130e]">
+                            Seat {r.seatId} • {r.registrationNumber}
+                          </span>
+                          <span
+                            className={`font-mono-code rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                              r.status === "sent"
+                                ? "bg-[#e9f0e6] text-[#0e7a51]"
+                                : "bg-[#fde8e8] text-[#9b1c1c]"
+                            }`}
+                          >
+                            {r.status === "sent"
+                              ? "Sent"
+                              : r.status === "failed"
+                                ? "Failed"
+                                : "Needs API Key"}{" "}
+                            • ₹{r.balance}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-semibold text-[#15130e]">
+                          {r.studentName}
+                        </p>
+                        <p className="font-mono-code text-[11px] text-[#6d6554]">
+                          {r.phone}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(r.message);
+                          showToast(
+                            "success",
+                            `Copied reminder message for ${r.studentName}.`
+                          );
+                        }}
+                        className="btn-glass-solarium font-display inline-flex cursor-pointer items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-[#15130e]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>Copy Reminder Text</span>
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -2204,11 +2340,11 @@ export function AdminPortalClient({
                 <div>
                   <h2 className="font-display inline-flex items-center gap-2 text-lg font-semibold text-[#15130e]">
                     <MessageSquare className="h-4 w-4 text-[#0e7a51]" />
-                    Customer SMS / Receipt Dispatch Log
+                    OpenWA WhatsApp Dispatch Log
                   </h2>
                   <p className="mt-0.5 text-xs text-[#6d6554]">
-                    Automatic registration number, booking confirmed & fee paid
-                    alerts sent to student mobile numbers.
+                    Automatic registration numbers, booking confirmations & fee
+                    reminders sent via OpenWA.
                   </p>
                 </div>
                 <span
@@ -2219,8 +2355,8 @@ export function AdminPortalClient({
                   }`}
                 >
                   {notificationProvider.configured
-                    ? `SMS Provider: ${notificationProvider.activeProvider}`
-                    : "WhatsApp / Receipt Mode (Set FAST2SMS or Twilio in .env.local)"}
+                    ? "OpenWA Gateway Configured"
+                    : "Set OPENWA_API_URL in .env.local"}
                 </span>
               </div>
 

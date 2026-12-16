@@ -1,8 +1,10 @@
 import { ObjectId } from "mongodb";
+import QRCode from "qrcode";
 import {
   getBookingsCollection,
   getNotificationLogsCollection,
 } from "./mongodb";
+import { ensureOpenWaBackgroundRunning } from "./openwa-manager";
 import {
   NotificationDeliveryStatus,
   NotificationEventType,
@@ -20,41 +22,72 @@ export interface DispatchNotificationInput {
   price: number;
   amountPaid: number;
   eventType: NotificationEventType;
-  paymentRef?: string;
 }
 
 export interface DispatchNotificationResult {
   status: NotificationDeliveryStatus;
   channel: string;
   message: string;
-  whatsappUrl: string | null;
   providerResponse?: string;
 }
 
-export function getNotificationProviderStatus() {
-  const hasFast2Sms = Boolean(process.env.FAST2SMS_API_KEY?.trim());
-  const hasTwilio = Boolean(
-    process.env.TWILIO_ACCOUNT_SID?.trim() &&
-      process.env.TWILIO_AUTH_TOKEN?.trim() &&
-      process.env.TWILIO_FROM_NUMBER?.trim()
-  );
-  const hasWebhook = Boolean(process.env.SMS_WEBHOOK_URL?.trim());
+export interface OpenWaConfig {
+  configured: boolean;
+  apiUrl: string;
+  apiKey: string;
+  sessionId: string;
+}
 
-  const activeProvider = hasFast2Sms
-    ? "fast2sms"
-    : hasTwilio
-      ? "twilio"
-      : hasWebhook
-        ? "webhook"
-        : "none";
+export interface OpenWaStatusSnapshot {
+  configured: boolean;
+  apiUrl: string;
+  sessionId: string;
+  reachable: boolean;
+  connected: boolean;
+  state: string;
+  qrCode?: string | null;
+  hostNumber?: string | null;
+  error?: string | null;
+}
+
+export function getOpenWaConfig(): OpenWaConfig {
+  const envUrl = process.env.OPENWA_API_URL?.trim();
+  const isVercel = Boolean(process.env.VERCEL);
+  const apiUrl = (envUrl || (isVercel ? "" : "http://127.0.0.1:8002")).replace(
+    /\/+$/,
+    ""
+  );
+  const apiKey = process.env.OPENWA_API_KEY?.trim() || "";
+  const sessionId = process.env.OPENWA_SESSION_ID?.trim() || "vidya-library";
 
   return {
-    configured: activeProvider !== "none",
-    activeProvider,
+    configured: apiUrl.length > 0,
+    apiUrl,
+    apiKey,
+    sessionId,
   };
 }
 
-export function formatBookingSmsText(input: {
+function isRemoteOpenWaUrl(apiUrl: string): boolean {
+  try {
+    const parsed = new URL(apiUrl);
+    return parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost";
+  } catch {
+    return false;
+  }
+}
+
+export function getNotificationProviderStatus() {
+  const openwa = getOpenWaConfig();
+  return {
+    configured: openwa.configured,
+    activeProvider: "openwa",
+    apiUrl: openwa.apiUrl,
+    sessionId: openwa.sessionId,
+  };
+}
+
+export function formatWhatsAppMessageText(input: {
   registrationNumber: string;
   studentName: string;
   seatId: string;
@@ -63,167 +96,294 @@ export function formatBookingSmsText(input: {
   price: number;
   amountPaid: number;
   eventType: NotificationEventType;
-  paymentRef?: string;
 }): string {
   if (input.eventType === "fee_paid") {
     const paid = input.amountPaid > 0 ? input.amountPaid : input.price;
-    const refPart = input.paymentRef ? ` Ref: ${input.paymentRef}.` : "";
-    return `Vidya Library: Hi ${input.studentName}, your fees ₹${paid} are successfully paid & verified! Reg No: ${input.registrationNumber}. Seat ${input.seatId} (${input.timingLabel}, ${input.date}) is confirmed.${refPart}`;
+    return `Vidya Library: Hi ${input.studentName}, your fees ₹${paid} are successfully paid! Reg No: ${input.registrationNumber}. Seat ${input.seatId} (${input.timingLabel}, ${input.date}) is confirmed.`;
   }
 
-  return `Vidya Library: Hi ${input.studentName}, Seat ${input.seatId} (${input.timingLabel}, ${input.date}) is successfully booked! Reg No: ${input.registrationNumber}. Fee: ₹${input.price} (Pay at desk or online).`;
-}
-
-export function buildWhatsAppReceiptUrl(
-  rawPhone: string,
-  message: string
-): string | null {
-  const parsed = normalizeCustomerPhone(rawPhone);
-  if (!parsed.valid || !parsed.waDigits) return null;
-  return `https://wa.me/${parsed.waDigits}?text=${encodeURIComponent(message)}`;
-}
-
-async function sendViaConfiguredProvider(params: {
-  e164Phone: string;
-  local10: string;
-  message: string;
-  payload: DispatchNotificationInput;
-}): Promise<{
-  status: NotificationDeliveryStatus;
-  channel: string;
-  providerResponse?: string;
-}> {
-  const fast2SmsKey = process.env.FAST2SMS_API_KEY?.trim();
-  if (fast2SmsKey && params.local10.length === 10) {
-    try {
-      const res = await fetch("https://www.fast2sms.com/dev/bulkV2", {
-        method: "POST",
-        headers: {
-          authorization: fast2SmsKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          route: "q",
-          message: params.message,
-          language: "english",
-          flash: 0,
-          numbers: params.local10,
-        }),
-        cache: "no-store",
-      });
-      const text = await res.text();
-      return {
-        status: res.ok ? "sent" : "failed",
-        channel: "fast2sms",
-        providerResponse: text.slice(0, 220),
-      };
-    } catch (err) {
-      return {
-        status: "failed",
-        channel: "fast2sms",
-        providerResponse: err instanceof Error ? err.message : "Network error",
-      };
-    }
+  if (input.eventType === "fee_reminder") {
+    const due = Math.max(input.price - input.amountPaid, 0);
+    return `Vidya Library Fee Reminder: Hi ${input.studentName}, your pending seat fee is ₹${due} for Seat ${input.seatId} (${input.timingLabel}, ${input.date}). Reg No: ${input.registrationNumber}. Please submit fees at the Billing Counter.`;
   }
 
-  const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
-  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
-  const twilioFrom = process.env.TWILIO_FROM_NUMBER?.trim();
-  if (twilioSid && twilioToken && twilioFrom) {
-    try {
-      const to = twilioFrom.startsWith("whatsapp:")
-        ? `whatsapp:${params.e164Phone}`
-        : params.e164Phone;
-      const auth = Buffer.from(`${twilioSid}:${twilioToken}`, "utf8").toString(
-        "base64"
-      );
-      const body = new URLSearchParams({
-        From: twilioFrom,
-        To: to,
-        Body: params.message,
-      });
+  return `Vidya Library: Hi ${input.studentName}, Seat ${input.seatId} (${input.timingLabel}, ${input.date}) is successfully booked! Reg No: ${input.registrationNumber}. Fee Due: ₹${input.price} (Pay at Billing Counter).`;
+}
 
-      const res = await fetch(
-        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(
-          twilioSid
-        )}/Messages.json`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Basic ${auth}`,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: body.toString(),
-          cache: "no-store",
+function buildOpenWaHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey) {
+    headers["X-API-Key"] = apiKey;
+    headers["api_key"] = apiKey;
+  }
+  return headers;
+}
+
+async function renderQrToDataUrl(raw: unknown): Promise<string | null> {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("data:image")) return trimmed;
+  if (trimmed.startsWith("<svg")) {
+    return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
+  }
+  try {
+    return await QRCode.toDataURL(trimmed, {
+      margin: 2,
+      width: 240,
+      color: { dark: "#15130e", light: "#ffffff" },
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function getOpenWaStatus(): Promise<OpenWaStatusSnapshot> {
+  const cfg = getOpenWaConfig();
+  if (!cfg.configured) {
+    return {
+      configured: false,
+      apiUrl: "",
+      sessionId: cfg.sessionId,
+      reachable: false,
+      connected: false,
+      state: "unconfigured",
+      error: process.env.VERCEL
+        ? "OPENWA_API_URL is not configured in Vercel Environment Variables."
+        : "OPENWA_API_URL is not configured in .env.local.",
+    };
+  }
+
+  const headers = buildOpenWaHeaders(cfg.apiKey);
+  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
+
+  // 1. Check OpenWA HTTP API /health endpoint
+  try {
+    const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
+    const healthRes = await fetch(`${baseRoot}/health`, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(isRemote ? 10000 : 3500),
+    });
+
+    if (healthRes.ok) {
+      const health = (await healthRes.json().catch(() => ({}))) as {
+        connected?: boolean;
+        qr?: string | null;
+        session?: {
+          ready?: boolean;
+          status?: string;
+          state?: string;
+        };
+      };
+
+      const connected =
+        Boolean(health.connected) || Boolean(health.session?.ready);
+      const state = String(
+        health.session?.state ||
+          health.session?.status ||
+          (connected ? "CONNECTED" : "WAITING_QR")
+      ).toUpperCase();
+
+      let qrCode: string | null = null;
+      if (!connected) {
+        let rawQr = health.qr ?? null;
+        if (!rawQr) {
+          const qrRes = await fetch(`${baseRoot}/qr`, {
+            method: "GET",
+            headers,
+            cache: "no-store",
+            signal: AbortSignal.timeout(isRemote ? 5000 : 2500),
+          }).catch(() => null);
+          if (qrRes?.ok) {
+            const qrData = (await qrRes.json().catch(() => ({}))) as {
+              qr?: string;
+            };
+            rawQr = qrData.qr ?? null;
+          }
         }
-      );
-      const text = await res.text();
-      return {
-        status: res.ok ? "sent" : "failed",
-        channel: twilioFrom.startsWith("whatsapp:")
-          ? "twilio_whatsapp"
-          : "twilio_sms",
-        providerResponse: text.slice(0, 220),
-      };
-    } catch (err) {
-      return {
-        status: "failed",
-        channel: "twilio",
-        providerResponse: err instanceof Error ? err.message : "Network error",
-      };
-    }
-  }
-
-  const webhookUrl = process.env.SMS_WEBHOOK_URL?.trim();
-  if (webhookUrl) {
-    try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      const webhookSecret = process.env.SMS_WEBHOOK_SECRET?.trim();
-      if (webhookSecret) {
-        headers["X-Webhook-Secret"] = webhookSecret;
+        qrCode = await renderQrToDataUrl(rawQr);
       }
 
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          eventType: params.payload.eventType,
-          registrationNumber: params.payload.registrationNumber,
-          phone: params.e164Phone,
-          studentName: params.payload.studentName,
-          seatId: params.payload.seatId,
-          date: params.payload.date,
-          timingLabel: params.payload.timingLabel,
-          price: params.payload.price,
-          amountPaid: params.payload.amountPaid,
-          paymentRef: params.payload.paymentRef,
-          message: params.message,
-        }),
-        cache: "no-store",
-      });
-      const text = await res.text();
+      let hostNumber: string | null = null;
+      if (connected) {
+        const hostRes = await fetch(`${baseRoot}/getHostNumber`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ args: {} }),
+          cache: "no-store",
+          signal: AbortSignal.timeout(isRemote ? 5000 : 2500),
+        }).catch(() => null);
+        if (hostRes?.ok) {
+          const hostData = (await hostRes.json().catch(() => ({}))) as {
+            response?: string;
+          };
+          hostNumber = hostData.response ?? null;
+        }
+      }
+
       return {
-        status: res.ok ? "sent" : "failed",
-        channel: "sms_webhook",
-        providerResponse: text.slice(0, 220),
-      };
-    } catch (err) {
-      return {
-        status: "failed",
-        channel: "sms_webhook",
-        providerResponse: err instanceof Error ? err.message : "Network error",
+        configured: true,
+        apiUrl: cfg.apiUrl,
+        sessionId: cfg.sessionId,
+        reachable: true,
+        connected,
+        state,
+        qrCode,
+        hostNumber,
+        error: null,
       };
     }
+  } catch {
+    // Fall through to remote session-router check / unreachable
+  }
+
+  // 2. Fallback for external multi-session OpenWA REST containers (/api/sessions/{sessionId})
+  try {
+    const sessionUrl = `${cfg.apiUrl}/sessions/${encodeURIComponent(
+      cfg.sessionId
+    )}`;
+    const res = await fetch(sessionUrl, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: string;
+        state?: string;
+        connected?: boolean;
+        phoneNumber?: string;
+      };
+      const connected = Boolean(data.connected);
+      const state = String(data.status || data.state || "UNKNOWN").toUpperCase();
+      return {
+        configured: true,
+        apiUrl: cfg.apiUrl,
+        sessionId: cfg.sessionId,
+        reachable: true,
+        connected,
+        state,
+        hostNumber: data.phoneNumber ?? null,
+        error: null,
+      };
+    }
+  } catch {
+    // Server down
   }
 
   return {
-    status: "queued_local",
-    channel: "receipt_whatsapp_ready",
-    providerResponse:
-      "No SMS gateway API key configured in .env.local; registration receipt logged and ready via WhatsApp/screen.",
+    configured: true,
+    apiUrl: cfg.apiUrl,
+    sessionId: cfg.sessionId,
+    reachable: false,
+    connected: false,
+    state: isRemote ? "unreachable" : "starting",
+    error: isRemote
+      ? `Remote OpenWA service at ${cfg.apiUrl} is unreachable or still waking up. Wait a few seconds and retry.`
+      : "Background OpenWA worker has not finished starting yet.",
   };
+}
+
+export async function initOpenWaSession(): Promise<OpenWaStatusSnapshot> {
+  const boot = await ensureOpenWaBackgroundRunning();
+  const status = await getOpenWaStatus();
+  if (!boot.started && !status.reachable && boot.error) {
+    return { ...status, error: boot.error };
+  }
+  return status;
+}
+
+async function sendViaOpenWa(
+  waDigits: string,
+  message: string
+): Promise<{
+  status: NotificationDeliveryStatus;
+  channel: string;
+  providerResponse: string;
+}> {
+  const cfg = getOpenWaConfig();
+  if (!cfg.configured) {
+    return {
+      status: "queued_local",
+      channel: "openwa_unconfigured",
+      providerResponse: "Configure OPENWA_API_URL in .env.local.",
+    };
+  }
+
+  await ensureOpenWaBackgroundRunning();
+
+  const chatId = `${waDigits}@c.us`;
+  const headers = buildOpenWaHeaders(cfg.apiKey);
+  const isRemote = isRemoteOpenWaUrl(cfg.apiUrl);
+
+  try {
+    // 1. Primary OpenWA API: POST /sendText
+    const baseRoot = cfg.apiUrl.replace(/\/api$/, "");
+    const easyRes = await fetch(`${baseRoot}/sendText`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        args: {
+          to: chatId,
+          content: message,
+        },
+      }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(isRemote ? 25000 : 10000),
+    });
+
+    if (easyRes.ok) {
+      const txt = await easyRes.text();
+      return {
+        status: "sent",
+        channel: "openwa",
+        providerResponse: txt.slice(0, 220) || `Sent to ${chatId} via OpenWA`,
+      };
+    }
+
+    // 2. Fallback to external OpenWA REST v5 multi-session path if 404
+    if (easyRes.status === 404) {
+      const v5Url = `${cfg.apiUrl}/sessions/${encodeURIComponent(
+        cfg.sessionId
+      )}/messages/send-text`;
+      const v5Res = await fetch(v5Url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ chatId, text: message }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(10000),
+      });
+      const v5Txt = await v5Res.text();
+      return {
+        status: v5Res.ok ? "sent" : "failed",
+        channel: "openwa",
+        providerResponse:
+          v5Txt.slice(0, 220) || `OpenWA HTTP ${v5Res.status}`,
+      };
+    }
+
+    const errTxt = await easyRes.text();
+    return {
+      status: "failed",
+      channel: "openwa",
+      providerResponse:
+        errTxt.slice(0, 220) ||
+        `OpenWA HTTP ${easyRes.status} (Check QR scan in Admin)`,
+    };
+  } catch (err) {
+    return {
+      status: "failed",
+      channel: "openwa",
+      providerResponse:
+        err instanceof Error
+          ? `OpenWA background worker unavailable: ${err.message}`
+          : "OpenWA background worker unavailable.",
+    };
+  }
 }
 
 export async function dispatchStudentNotification(
@@ -231,16 +391,10 @@ export async function dispatchStudentNotification(
 ): Promise<DispatchNotificationResult> {
   const parsedPhone = normalizeCustomerPhone(input.phone);
   const targetPhone = parsedPhone.valid ? parsedPhone.e164 : input.phone;
-  const message = formatBookingSmsText(input);
-  const whatsappUrl = buildWhatsAppReceiptUrl(targetPhone, message);
+  const message = formatWhatsAppMessageText(input);
 
   const delivery = parsedPhone.valid
-    ? await sendViaConfiguredProvider({
-        e164Phone: parsedPhone.e164,
-        local10: parsedPhone.local10,
-        message,
-        payload: input,
-      })
+    ? await sendViaOpenWa(parsedPhone.waDigits, message)
     : {
         status: "failed" as const,
         channel: "invalid_phone",
@@ -286,7 +440,6 @@ export async function dispatchStudentNotification(
     status: delivery.status,
     channel: delivery.channel,
     message,
-    whatsappUrl,
     providerResponse: delivery.providerResponse,
   };
 }

@@ -41,7 +41,6 @@ export default function SeatsPage() {
   const [checkQuery, setCheckQuery] = useState<string>("");
 
   const [plans, setPlans] = useState<Record<PlanId, BookingPlan>>(BOOKING_PLANS);
-  const [phonepeConfigured, setPhonepeConfigured] = useState<boolean>(false);
   const [maintenanceSeats, setMaintenanceSeats] = useState<SeatOverrideRecord[]>([]);
   const [bookings, setBookings] = useState<SeatBookingRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -73,7 +72,6 @@ export default function SeatsPage() {
         setBookings([]);
       } else {
         if (data.plans) setPlans(data.plans);
-        if (data.phonepe) setPhonepeConfigured(Boolean(data.phonepe.configured));
         setMaintenanceSeats(
           Array.isArray(data.maintenanceSeats) ? data.maintenanceSeats : []
         );
@@ -107,7 +105,6 @@ export default function SeatsPage() {
         } else {
           setDbError(null);
           if (data.plans) setPlans(data.plans);
-          if (data.phonepe) setPhonepeConfigured(Boolean(data.phonepe.configured));
           setMaintenanceSeats(
             Array.isArray(data.maintenanceSeats) ? data.maintenanceSeats : []
           );
@@ -242,6 +239,21 @@ export default function SeatsPage() {
     ALL_SEATS.length - bookedCountForSlot - maintenanceSeatIds.size,
     0
   );
+
+  const bookedListForSlot = useMemo(() => {
+    return ALL_SEATS.map((seat) => ({
+      seat,
+      booking: activeBookingBySeat.get(seat.id) ?? null,
+    })).filter((entry) => entry.booking !== null);
+  }, [activeBookingBySeat]);
+
+  const firstAvailableSeat = useMemo(() => {
+    return (
+      ALL_SEATS.find(
+        (s) => !activeBookingBySeat.has(s.id) && !maintenanceBySeat.has(s.id)
+      ) ?? null
+    );
+  }, [activeBookingBySeat, maintenanceBySeat]);
 
   const renderSeatButton = (seatId: string, compactLabel: string) => {
     const maint = maintenanceBySeat.get(seatId);
@@ -615,6 +627,61 @@ export default function SeatsPage() {
         </div>
       </section>
 
+      {/* Booked Seats Snapshot & Quick Free Seat Finder */}
+      <section
+        data-seats-reveal
+        className="glass-pod mb-6 flex flex-col justify-between gap-4 rounded-[20px] p-4 sm:p-5 md:flex-row md:items-center"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.12em] text-[#6d6554]">
+              Booked Seats ({activeTimingLabel.replace(/:00/g, "")})
+            </span>
+            <span className="font-mono-code rounded-full bg-[#e9f0e6] px-2.5 py-0.5 text-[10px] font-semibold text-[#0e7a51]">
+              {availableCountForSlot} Free Seats Ready
+            </span>
+          </div>
+
+          {bookedListForSlot.length === 0 ? (
+            <p className="mt-1.5 text-xs text-[#6d6554]">
+              All {availableCountForSlot} open seats are currently available for{" "}
+              {activeTimingLabel}. Pick any chair in 3D or 2D below.
+            </p>
+          ) : (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {bookedListForSlot.map(({ seat, booking }) => (
+                <button
+                  key={seat.id}
+                  type="button"
+                  onClick={() => setSelectedSeatId(seat.id)}
+                  title={`Seat ${seat.id} — Booked by ${booking?.studentName} (${booking?.timingLabel})`}
+                  className={`font-mono-code inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                    selectedSeatId === seat.id
+                      ? "border-[#15130e] bg-[#15130e] text-[#f6f1e7]"
+                      : "border-[#c4b5fd] bg-[#ede9fe] text-[#15130e] hover:border-[#8b5cf6]"
+                  }`}
+                >
+                  <span>Seat {seat.id}</span>
+                  <span className="max-w-[95px] truncate font-normal opacity-80">
+                    • {booking?.studentName}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {firstAvailableSeat && (
+          <button
+            type="button"
+            onClick={() => setSelectedSeatId(firstAvailableSeat.id)}
+            className="btn-neon-horizon font-display shrink-0 cursor-pointer px-4 py-2.5 text-xs font-semibold"
+          >
+            Select Free Seat {firstAvailableSeat.id}
+          </button>
+        )}
+      </section>
+
       {/* Main Grid: 3D / 2D Interactive Seat Explorer (Left 8 cols) + Booking Form (Right 4 cols) */}
       <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
         <div
@@ -856,11 +923,13 @@ export default function SeatsPage() {
             planId={planId}
             startHour={startHour}
             plans={plans}
-            phonepeConfigured={phonepeConfigured}
             bookings={bookings}
             activeBookingBySeat={activeBookingBySeat}
             maintenanceBySeat={maintenanceBySeat}
             dbError={dbError}
+            onChangePlan={setPlanId}
+            onChangeStartHour={setStartHour}
+            onSelectSeat={setSelectedSeatId}
             onBookingChanged={fetchBookings}
           />
         </aside>

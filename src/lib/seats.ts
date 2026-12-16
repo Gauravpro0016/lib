@@ -1,17 +1,11 @@
 export type PlanId = "6-hour" | "full-day";
 export type FeeStatus = "paid" | "pending" | "partial" | "waived";
-export type BookingSeatStatus =
-  | "active"
-  | "checked-in"
-  | "pending_payment"
-  | "cancelled";
+export type BookingSeatStatus = "active" | "checked-in" | "cancelled";
 export type PhysicalSeatStatus = "open" | "maintenance";
-export type PaymentGatewayStatus =
-  | "PENDING"
-  | "COMPLETED"
-  | "FAILED"
-  | "EXPIRED";
-export type NotificationEventType = "booking_confirmed" | "fee_paid";
+export type NotificationEventType =
+  | "booking_confirmed"
+  | "fee_paid"
+  | "fee_reminder";
 export type NotificationDeliveryStatus = "sent" | "queued_local" | "failed";
 
 export interface BookingPlan {
@@ -60,9 +54,6 @@ export interface SeatBookingRecord {
   amountPaid: number;
   feeStatus: FeeStatus;
   seatStatus: BookingSeatStatus;
-  paymentProvider?: "phonepe" | "counter";
-  paymentOrderId?: string;
-  paymentRef?: string;
   notificationStatus?: NotificationDeliveryStatus;
   notificationChannel?: string;
   notes?: string;
@@ -72,32 +63,6 @@ export interface SeatBookingRecord {
   timingLabel: string;
   createdAt: string;
   updatedAt?: string;
-}
-
-export interface PaymentTransactionRecord {
-  id: string;
-  merchantOrderId: string;
-  registrationNumber?: string;
-  bookingId: string;
-  seatId: string;
-  studentName: string;
-  phone: string;
-  date: string;
-  timingLabel: string;
-  planId: PlanId;
-  amountRupees: number;
-  amountPaise: number;
-  mode: "v2" | "v1";
-  env: "sandbox" | "production";
-  status: PaymentGatewayStatus;
-  gatewayOrderId?: string;
-  gatewayTransactionId?: string;
-  gatewayState?: string;
-  paymentMode?: string;
-  verifiedBy?: "webhook" | "status_api" | "admin";
-  verifiedAt?: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface NotificationLogRecord {

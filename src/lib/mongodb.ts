@@ -9,8 +9,6 @@ import {
   NotificationDeliveryStatus,
   NotificationEventType,
   NotificationLogRecord,
-  PaymentGatewayStatus,
-  PaymentTransactionRecord,
   PhysicalSeatStatus,
   PlanId,
   SeatBookingRecord,
@@ -28,12 +26,8 @@ export interface SeatBookingDocument {
   price: number;
   amountPaid?: number;
   feeStatus?: FeeStatus;
-  paymentProvider?: "phonepe" | "counter";
-  paymentOrderId?: string;
-  paymentRef?: string;
   notificationStatus?: NotificationDeliveryStatus;
   notificationChannel?: string;
-  holdExpiresAt?: Date;
   notes?: string;
   date: string;
   startHour: number;
@@ -42,33 +36,6 @@ export interface SeatBookingDocument {
   status: BookingSeatStatus;
   createdAt: Date;
   updatedAt?: Date;
-}
-
-export interface PaymentTransactionDocument {
-  _id?: ObjectId;
-  merchantOrderId: string;
-  registrationNumber?: string;
-  bookingId: ObjectId;
-  seatId: string;
-  studentName: string;
-  phone: string;
-  date: string;
-  timingLabel: string;
-  planId: PlanId;
-  amountRupees: number;
-  amountPaise: number;
-  mode: "v2" | "v1";
-  env: "sandbox" | "production";
-  status: PaymentGatewayStatus;
-  gatewayOrderId?: string;
-  gatewayTransactionId?: string;
-  gatewayState?: string;
-  paymentMode?: string;
-  verifiedBy?: "webhook" | "status_api" | "admin";
-  verifiedAt?: Date;
-  expiresAt: Date;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export interface NotificationLogDocument {
@@ -167,12 +134,6 @@ export async function getBookingsCollection(): Promise<
         .collection<AdminAuditDocument>("admin_audit_logs")
         .createIndex({ createdAt: -1 }),
       db
-        .collection<PaymentTransactionDocument>("payment_transactions")
-        .createIndex({ merchantOrderId: 1 }, { unique: true }),
-      db
-        .collection<PaymentTransactionDocument>("payment_transactions")
-        .createIndex({ bookingId: 1, createdAt: -1 }),
-      db
         .collection<NotificationLogDocument>("notification_logs")
         .createIndex({ createdAt: -1 }),
       collection.createIndex({ registrationNumber: 1 }, { sparse: true }),
@@ -181,13 +142,6 @@ export async function getBookingsCollection(): Promise<
   }
 
   return collection;
-}
-
-export async function getPaymentsCollection(): Promise<
-  Collection<PaymentTransactionDocument>
-> {
-  const db = await getDatabase();
-  return db.collection<PaymentTransactionDocument>("payment_transactions");
 }
 
 export async function getNotificationLogsCollection(): Promise<
@@ -211,13 +165,9 @@ export function buildLiveSeatFilter(
   date: string,
   seatId?: string
 ): Filter<SeatBookingDocument> {
-  const now = new Date();
   const base: Filter<SeatBookingDocument> = {
     date,
-    $or: [
-      { status: { $in: ["active", "checked-in"] } },
-      { status: "pending_payment", holdExpiresAt: { $gt: now } },
-    ],
+    status: { $in: ["active", "checked-in"] },
   };
   if (seatId) {
     return { ...base, seatId };
@@ -297,9 +247,6 @@ export function serializeBooking(doc: SeatBookingDocument): SeatBookingRecord {
     amountPaid,
     feeStatus,
     seatStatus: doc.status ?? "active",
-    paymentProvider: doc.paymentProvider,
-    paymentOrderId: doc.paymentOrderId,
-    paymentRef: doc.paymentRef,
     notificationStatus: doc.notificationStatus,
     notificationChannel: doc.notificationChannel,
     notes: doc.notes ?? "",
@@ -309,36 +256,6 @@ export function serializeBooking(doc: SeatBookingDocument): SeatBookingRecord {
     timingLabel: doc.timingLabel,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt ? doc.updatedAt.toISOString() : undefined,
-  };
-}
-
-export function serializePaymentTransaction(
-  doc: PaymentTransactionDocument
-): PaymentTransactionRecord {
-  return {
-    id: doc._id ? doc._id.toString() : "",
-    merchantOrderId: doc.merchantOrderId,
-    registrationNumber: doc.registrationNumber,
-    bookingId: doc.bookingId.toString(),
-    seatId: doc.seatId,
-    studentName: doc.studentName,
-    phone: doc.phone,
-    date: doc.date,
-    timingLabel: doc.timingLabel,
-    planId: doc.planId,
-    amountRupees: doc.amountRupees,
-    amountPaise: doc.amountPaise,
-    mode: doc.mode,
-    env: doc.env,
-    status: doc.status,
-    gatewayOrderId: doc.gatewayOrderId,
-    gatewayTransactionId: doc.gatewayTransactionId,
-    gatewayState: doc.gatewayState,
-    paymentMode: doc.paymentMode,
-    verifiedBy: doc.verifiedBy,
-    verifiedAt: doc.verifiedAt ? doc.verifiedAt.toISOString() : undefined,
-    createdAt: doc.createdAt.toISOString(),
-    updatedAt: doc.updatedAt.toISOString(),
   };
 }
 

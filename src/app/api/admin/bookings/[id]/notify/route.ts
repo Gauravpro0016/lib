@@ -56,11 +56,15 @@ export async function POST(
     }
 
     const eventType: NotificationEventType =
-      body.eventType === "fee_paid" || body.eventType === "booking_confirmed"
+      body.eventType === "fee_paid" ||
+      body.eventType === "booking_confirmed" ||
+      body.eventType === "fee_reminder"
         ? body.eventType
         : doc.feeStatus === "paid"
           ? "fee_paid"
-          : "booking_confirmed";
+          : doc.feeStatus === "pending" || doc.feeStatus === "partial"
+            ? "fee_reminder"
+            : "booking_confirmed";
 
     const notification = await dispatchStudentNotification({
       bookingId: doc._id!,
@@ -73,24 +77,35 @@ export async function POST(
       price: doc.price,
       amountPaid: doc.amountPaid ?? (doc.feeStatus === "paid" ? doc.price : 0),
       eventType,
-      paymentRef: doc.paymentRef,
     });
 
     await logAdminAudit({
-      action: "notification.resend",
+      action:
+        eventType === "fee_reminder"
+          ? "notification.fee_reminder"
+          : "notification.resend",
       actor: auth.session.sub,
       ip: auth.ip,
       target: `${registrationNumber} (${doc.phone})`,
       details: `Dispatched ${eventType} via ${notification.channel} (${notification.status})`,
     });
 
+    const actionLabel =
+      eventType === "fee_paid"
+        ? "fee paid receipt"
+        : eventType === "fee_reminder"
+          ? "WhatsApp fee reminder"
+          : "booking confirmation";
+
     return NextResponse.json({
       registrationNumber,
       notification,
       message:
         notification.status === "sent"
-          ? `Sent ${eventType === "fee_paid" ? "fee receipt" : "booking confirmation"} SMS to ${doc.phone}.`
-          : `Prepared registration message for ${doc.phone} (configure FAST2SMS/Twilio for auto SMS or click WhatsApp).`,
+          ? `Sent ${actionLabel} to ${doc.phone} via OpenWA.`
+          : notification.status === "failed"
+            ? `OpenWA send failed for ${doc.phone}: ${notification.providerResponse || "Start OpenWA and connect WhatsApp QR."}`
+            : `OpenWA not configured in .env.local (set OPENWA_API_URL).`,
     });
   } catch (error) {
     return NextResponse.json(
