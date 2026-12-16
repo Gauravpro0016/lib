@@ -386,9 +386,6 @@ async function startOpenWaClient() {
             "--disable-setuid-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--no-first-run",
-            "--disable-extensions",
-            "--disable-default-apps",
             "--disable-blink-features=AutomationControlled",
           ]
         : [];
@@ -396,13 +393,22 @@ async function startOpenWaClient() {
     const sessionDataSeed = ignoreEnvSessionSeed
       ? undefined
       : process.env.OPENWA_SESSION_DATA?.trim() || undefined;
-    const blockAssets = process.env.OPENWA_BLOCK_ASSETS !== "false";
+    const blockAssets = process.env.OPENWA_BLOCK_ASSETS === "true";
 
     statusMessage = sessionDataSeed
       ? "Restoring saved WhatsApp session..."
       : "Launching headless WhatsApp Web browser...";
     const profileDirName =
       currentGen > 0 ? `profile-${sessionId}-${currentGen}` : `profile-${sessionId}`;
+
+    const browserOption = executablePath
+      ? { download: "never" }
+      : process.env.PUPPETEER_CACHE_DIR?.trim()
+        ? {
+            download: "never",
+            cacheDirectory: process.env.PUPPETEER_CACHE_DIR.trim(),
+          }
+        : undefined;
 
     const nextCore = await createClient({
       sessionId,
@@ -412,7 +418,7 @@ async function startOpenWaClient() {
       userDataDir: path.join(sessionDir, profileDirName),
       executablePath,
       browserArgs: linuxBrowserArgs,
-      browser: executablePath ? { download: "never" } : undefined,
+      browser: browserOption,
       headless: true,
       blockAssets,
       qrTimeoutMs: 0,
