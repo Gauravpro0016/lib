@@ -401,7 +401,7 @@ async function sendViaOpenWa(
         },
       }),
       cache: "no-store",
-      signal: AbortSignal.timeout(isRemote ? 25000 : 10000),
+      signal: AbortSignal.timeout(isRemote ? 6500 : 8000),
     });
 
     if (easyRes.ok) {
@@ -423,7 +423,7 @@ async function sendViaOpenWa(
         headers,
         body: JSON.stringify({ chatId, text: message }),
         cache: "no-store",
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(isRemote ? 4000 : 8000),
       });
       const v5Txt = await v5Res.text();
       return {
@@ -443,13 +443,18 @@ async function sendViaOpenWa(
       };
     }
 
-    const errTxt = await easyRes.text();
+    const errTxt = (await easyRes.text()).trim();
+    const isHtml =
+      errTxt.startsWith("<") || errTxt.toLowerCase().includes("<!doctype");
+    const cleanErr = isHtml
+      ? `OpenWA host returned HTTP ${easyRes.status} (server restarting or out of memory on 512 MB tier).`
+      : errTxt.slice(0, 220) ||
+        `OpenWA HTTP ${easyRes.status} (Check QR scan in Admin)`;
+
     return {
       status: "failed",
       channel: "openwa",
-      providerResponse:
-        errTxt.slice(0, 220) ||
-        `OpenWA HTTP ${easyRes.status} (Check QR scan in Admin)`,
+      providerResponse: cleanErr,
     };
   } catch (err) {
     return {
