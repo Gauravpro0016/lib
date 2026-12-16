@@ -105,15 +105,20 @@ try {
   parsedUrlPort = 8002;
 }
 
+const isManagedContainer = Boolean(
+  process.env.RENDER ||
+    process.env.SNAPDEPLOY ||
+    fs.existsSync("/.dockerenv")
+);
+
 const port =
   Number(process.env.OPENWA_PORT) ||
-  Number(process.env.PORT) ||
+  (isManagedContainer ? Number(process.env.PORT) : 0) ||
   parsedUrlPort ||
   8002;
 const host =
   process.env.OPENWA_HOST?.trim() ||
-  process.env.HOST?.trim() ||
-  (process.env.RENDER || process.env.PORT ? "0.0.0.0" : "127.0.0.1");
+  (isManagedContainer ? process.env.HOST?.trim() || "0.0.0.0" : "127.0.0.1");
 
 const apiKey = process.env.OPENWA_API_KEY?.trim() || "";
 const sessionId = process.env.OPENWA_SESSION_ID?.trim() || "vidya-library";
@@ -127,6 +132,77 @@ let startupError = null;
 let statusMessage = "Starting browser engine...";
 let ignoreEnvSessionSeed = false;
 let bootGeneration = 0;
+
+function getMongoConfig() {
+  const rawUri = process.env.MONGODB_URI?.trim() || "";
+  const uri = rawUri.replace(/^["']|["']$/g, "");
+  const dbName = process.env.MONGODB_DB?.trim() || "vidya_library";
+  const enabled = Boolean(
+    uri && (isManagedContainer || process.env.OPENWA_MONGO_PERSIST === "true")
+  );
+  return { uri, dbName, enabled };
+}
+
+async function withMongoSessionCollection(fn) {
+  const { uri, dbName, enabled } = getMongoConfig();
+  if (!enabled) return null;
+
+  let client = null;
+  try {
+    const { MongoClient } = require("mongodb");
+    const isSrv = uri.startsWith("mongodb+srv://");
+    client = new MongoClient(uri, {
+      serverSelectionTimeoutMS: isSrv ? 8000 : 4000,
+      connectTimeoutMS: isSrv ? 8000 : 4000,
+      autoSelectFamily: false,
+    });
+    await client.connect();
+    const col = client.db(dbName).collection("openwa_sessions");
+    return await fn(col);
+  } catch (err) {
+    appendLog(
+      "warn",
+      `MongoDB session sync skipped: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return null;
+  } finally {
+    if (client) {
+      await client.close().catch(() => {});
+    }
+  }
+}
+
+async function loadSessionFromMongo() {
+  return await withMongoSessionCollection(async (col) => {
+    const doc = await col.findOne({ _id: sessionId });
+    return typeof doc?.data === "string" && doc.data.trim() ? doc.data : undefined;
+  });
+}
+
+async function saveSessionToMongo() {
+  const filePath = path.join(sessionDir, `${sessionId}.data.json`);
+  if (!fs.existsSync(filePath)) return;
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  if (!raw) return;
+
+  await withMongoSessionCollection(async (col) => {
+    await col.updateOne(
+      { _id: sessionId },
+      { $set: { data: raw, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    appendLog("sync", `Saved OpenWA session '${sessionId}' to MongoDB`);
+  });
+}
+
+async function deleteSessionFromMongo() {
+  await withMongoSessionCollection(async (col) => {
+    await col.deleteOne({ _id: sessionId });
+    appendLog("sync", `Removed OpenWA session '${sessionId}' from MongoDB`);
+  });
+}
 
 function isAuthorized(req) {
   if (!apiKey) return true;
@@ -416,6 +492,7 @@ async function logoutAndResetSession(mode = "logout") {
   coreClient = null;
   await new Promise((r) => setTimeout(r, 350));
   clearSessionFiles();
+  await deleteSessionFromMongo();
   appendLog(
     mode,
     mode === "logout"
@@ -443,9 +520,15 @@ async function startOpenWaClient() {
           ]
         : [];
 
-    const sessionDataSeed = ignoreEnvSessionSeed
+    let sessionDataSeed = ignoreEnvSessionSeed
       ? undefined
       : process.env.OPENWA_SESSION_DATA?.trim() || undefined;
+    if (!sessionDataSeed && !ignoreEnvSessionSeed) {
+      sessionDataSeed = await loadSessionFromMongo();
+      if (sessionDataSeed) {
+        appendLog("sync", `Loaded saved OpenWA session '${sessionId}' from MongoDB`);
+      }
+    }
     const blockAssets = process.env.OPENWA_BLOCK_ASSETS === "true";
 
     statusMessage = sessionDataSeed
@@ -530,6 +613,7 @@ async function startOpenWaClient() {
     startupError = null;
     statusMessage = "Connected";
     appendLog("ready", `WhatsApp session ready (state=${coreClient.getState()})`);
+    void saveSessionToMongo();
   } catch (err) {
     if (currentGen !== bootGeneration) return;
     startupError = err instanceof Error ? err.message : String(err);

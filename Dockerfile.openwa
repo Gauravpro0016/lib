@@ -51,7 +51,8 @@ WORKDIR /app
 RUN npm install --no-save --omit=dev \
     @open-wa/core@5.15.2 \
     @open-wa/client@5.15.2 \
-    @open-wa/driver-puppeteer@5.15.2
+    @open-wa/driver-puppeteer@5.15.2 \
+    mongodb@7.10.0
 
 # Pre-provision the exact Chrome version matched to @open-wa/driver-puppeteer
 RUN node -e "import('@open-wa/driver-puppeteer').then(async m => { const p = await m.ensureBrowser({ browser: { download: 'auto', cacheDirectory: '/app/.cache/puppeteer' } }); console.log('Chrome provisioned:', p); }).catch(e => { console.error(e); process.exit(1); })"

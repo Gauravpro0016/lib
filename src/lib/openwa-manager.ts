@@ -91,12 +91,16 @@ export async function ensureOpenWaBackgroundRunning(): Promise<{
     }
 
     try {
+      const childEnv = { ...process.env };
+      delete childEnv.PORT;
+      delete childEnv.HOST;
+
       const child = spawn(process.execPath, [scriptPath], {
         cwd: process.cwd(),
         detached: true,
         windowsHide: true,
         stdio: "ignore",
-        env: { ...process.env },
+        env: childEnv,
       });
       child.unref();
 
